@@ -1,0 +1,71 @@
+{
+  "split": "70/10/20 stratified",
+  "imbalance_handling": "class_weight=balanced (LR), scale_pos_weight (XGB)",
+  "country_feature_used": false,
+  "duplicate_rows_removed": 1887,
+  "rows": {
+    "train": 11194,
+    "validation": 1600,
+    "test": 3199
+  },
+  "chosen": {
+    "full": {
+      "C": 20.0,
+      "xgb_config": "A",
+      "lr_weight": 0.9,
+      "threshold": 0.8311098715693047
+    },
+    "text_only": {
+      "C": 20.0,
+      "xgb_config": "A",
+      "lr_weight": 0.9,
+      "threshold": 0.7921648208727796
+    }
+  },
+  "test_results": {
+    "full": {
+      "accuracy": 0.9846827133479212,
+      "precision": 0.9122807017543859,
+      "recall": 0.7272727272727273,
+      "f1": 0.8093385214007782,
+      "PR_AUC": 0.9009464959653419,
+      "ROC_AUC": 0.9913045070113132,
+      "threshold": 0.8311098715693047,
+      "confusion_matrix": [
+        [
+          3046,
+          10
+        ],
+        [
+          39,
+          104
+        ]
+      ]
+    },
+    "text_only": {
+      "accuracy": 0.9803063457330415,
+      "precision": 0.8921568627450981,
+      "recall": 0.6363636363636364,
+      "f1": 0.7428571428571429,
+      "PR_AUC": 0.823897403724131,
+      "ROC_AUC": 0.9598497052685534,
+      "threshold": 0.7921648208727796,
+      "confusion_matrix": [
+        [
+          3045,
+          11
+        ],
+        [
+          52,
+          91
+        ]
+      ]
+    }
+  },
+  "library_versions": {
+    "python_pandas": "2.2.3",
+    "numpy": "2.4.6",
+    "sklearn": "1.6.1",
+    "xgboost": "3.4.1"
+  }
+}

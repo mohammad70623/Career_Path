@@ -41,3 +41,5 @@ dist-ssr/
 .idea/
 .DS_Store
 Thumbs.db
+
+ML_Experiments/data/*
