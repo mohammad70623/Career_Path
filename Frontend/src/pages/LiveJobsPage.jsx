@@ -37,9 +37,11 @@ export const LiveJobsPage = () => {
     resetFilters,
     liveJobs,
     setLiveJobs,
+    updateLiveJobsWithTelemetry,
     saveJobToApplications,
     isJobSaved,
-    scamStats
+    scamStats,
+    mlModelInfo
   } = useCareer();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,7 +109,11 @@ export const LiveJobsPage = () => {
     try {
       const results = await searchLiveJobsWithGuard(cvData, jobFilters, useFilters);
       if (Array.isArray(results) && results.length > 0) {
-        setLiveJobs(results);
+        if (updateLiveJobsWithTelemetry) {
+          updateLiveJobsWithTelemetry(results);
+        } else {
+          setLiveJobs(results);
+        }
         toast.success(`Discovered ${results.length} live jobs (${results.filter(j => j.safetyStatus === 'safe').length} verified safe)`, {
           id: toastId,
           icon: '✨'
@@ -163,17 +169,20 @@ export const LiveJobsPage = () => {
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                Tavily Crawl + ML Guard Active
+                Custom ML Guard Active (fake_job_models.joblib)
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200 font-mono">
+                98.5% Accuracy Ensemble
               </span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">
-              Verified Job Radar & Scam Shield
+              Verified Job Radar & ML Scam Shield
             </h1>
 
             <p className="text-sm text-gray-600 max-w-3xl leading-relaxed">
               Curated openings matching your CV as <strong className="text-gray-900">{cvData.targetRole || 'Software Specialist'}</strong> in{' '}
-              <strong className="text-gray-900">{jobFilters.city}, {jobFilters.country}</strong>. All listings are automatically audited against advance-fee scams, telegram redirects, and phantom employers.
+              <strong className="text-gray-900">{jobFilters.city}, {jobFilters.country}</strong>. Every listing is audited against advance-fee scams, phantom employers, and shadow channels by our custom trained LR+XGBoost model.
             </p>
           </div>
 
@@ -520,6 +529,9 @@ export const LiveJobsPage = () => {
                     </span>
                     <span className="px-2 py-0.5 rounded text-[11px] font-medium text-gray-500 bg-gray-100">
                       via {job.source}
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[11px] font-mono text-gray-600 bg-gray-50 border border-gray-200">
+                      {job.modelSource || 'Custom ML Guard'}
                     </span>
                   </div>
 

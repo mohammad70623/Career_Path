@@ -454,6 +454,7 @@ class LiveJobItem(BaseModel):
     cvMatchScore: int = Field(default=85, description="Candidate CV match percentage (0-100)")
     fraudProbability: int = Field(default=5, description="Scam probability score (0-100)")
     safetyStatus: str = Field(default="Verified Safe", description="'Verified Safe', 'Caution / Unverified', or 'High Scam Risk'")
+    modelSource: str = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
     riskSignals: List[str] = Field(default_factory=list, description="Trust and risk indicators")
     description: str = Field(default="", description="Job overview, responsibilities, and requirements")
 

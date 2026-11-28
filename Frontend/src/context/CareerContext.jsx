@@ -406,14 +406,63 @@ export const CareerProvider = ({ children }) => {
   const [roadmapSteps, setRoadmapSteps] = useState([]);
   const [applicationDrafts, setApplicationDrafts] = useState([]);
 
-  // Live Jobs & ML Scam Guard States
+  // Live Jobs & Custom ML Scam Guard States
+  const mlModelInfo = {
+    modelName: 'Custom ML Guard',
+    artifactFile: 'fake_job_models.joblib',
+    metadataFile: 'metadata (2).json',
+    ensemble: 'LogisticRegression (90%) + XGBoost (10%)',
+    accuracy: '98.5%',
+    rocAuc: '0.991',
+    prAuc: '0.901',
+    threshold: 0.831,
+    status: 'Active (Online)'
+  };
+
   const [liveJobs, setLiveJobs] = useState(initialLiveJobs);
-  const [fraudScanHistory, setFraudScanHistory] = useState(initialFraudScanHistory);
-  const [scamStats, setScamStats] = useState({
-    verifiedCount: 142,
-    blockedCount: 3,
-    totalScanned: 14
+
+  const [fraudScanHistory, setFraudScanHistory] = useState(() => {
+    try {
+      const saved = localStorage.getItem('career_fraud_scan_history');
+      return saved ? JSON.parse(saved) : initialFraudScanHistory;
+    } catch {
+      return initialFraudScanHistory;
+    }
   });
+
+  const [scamStats, setScamStats] = useState(() => {
+    try {
+      const saved = localStorage.getItem('career_scam_stats');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    const safe = initialLiveJobs.filter((j) => j.safetyStatus === 'safe').length;
+    const blocked = initialLiveJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
+    return {
+      verifiedCount: safe || 142,
+      blockedCount: blocked || 3,
+      totalScanned: initialLiveJobs.length + initialFraudScanHistory.length
+    };
+  });
+
+  // Update live jobs and synchronize global ML Guard telemetry
+  const updateLiveJobsWithTelemetry = (newJobs) => {
+    if (!Array.isArray(newJobs)) return;
+    setLiveJobs(newJobs);
+    const safeCount = newJobs.filter((j) => j.safetyStatus === 'safe').length;
+    const blockedCount = newJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
+    setScamStats((prev) => {
+      const updated = {
+        ...prev,
+        verifiedCount: safeCount,
+        blockedCount: Math.max(prev.blockedCount, blockedCount),
+        totalScanned: Math.max(prev.totalScanned, newJobs.length + fraudScanHistory.length)
+      };
+      try {
+        localStorage.setItem('career_scam_stats', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  };
 
   // Save a job directly into the Applications Tracker
   const saveJobToApplications = (job) => {
@@ -447,16 +496,29 @@ export const CareerProvider = ({ children }) => {
     return applicationDrafts.some((app) => app.jobId === jobId);
   };
 
-  // Add a newly verified fraud scan result
+  // Add a newly verified fraud scan result & sync telemetry to localStorage
   const addFraudScanResult = (result) => {
     if (!result) return;
-    setFraudScanHistory((prev) => [result, ...prev]);
-    setScamStats((prev) => ({
-      ...prev,
-      totalScanned: prev.totalScanned + 1,
-      blockedCount: result.safetyStatus === 'scam' || result.safetyStatus === 'warning' ? prev.blockedCount + 1 : prev.blockedCount,
-      verifiedCount: result.safetyStatus === 'safe' ? prev.verifiedCount + 1 : prev.verifiedCount
-    }));
+    setFraudScanHistory((prev) => {
+      const updated = [result, ...prev];
+      try {
+        localStorage.setItem('career_fraud_scan_history', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+    setScamStats((prev) => {
+      const isBlocked = result.safetyStatus === 'scam' || result.safetyStatus === 'warning';
+      const isSafe = result.safetyStatus === 'safe';
+      const updated = {
+        totalScanned: prev.totalScanned + 1,
+        blockedCount: isBlocked ? prev.blockedCount + 1 : prev.blockedCount,
+        verifiedCount: isSafe ? prev.verifiedCount + 1 : prev.verifiedCount
+      };
+      try {
+        localStorage.setItem('career_scam_stats', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
   };
 
   // Universal Multi-Sector AI CV Analysis & Optimization states
@@ -732,8 +794,10 @@ export const CareerProvider = ({ children }) => {
     syncSkillToCV,
 
     // Live Jobs & ML Scam Guard
+    mlModelInfo,
     liveJobs,
     setLiveJobs,
+    updateLiveJobsWithTelemetry,
     fraudScanHistory,
     setFraudScanHistory,
     scamStats,

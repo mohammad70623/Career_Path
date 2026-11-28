@@ -306,6 +306,7 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 cvMatchScore=rj.cvMatchScore or 90,
                 fraudProbability=fraud_verdict.fraudProbability,
                 safetyStatus=fraud_verdict.safetyStatus,
+                modelSource=fraud_verdict.modelSource,
                 riskSignals=fraud_verdict.riskSignals,
                 description=rj.description
             )
