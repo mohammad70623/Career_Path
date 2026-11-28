@@ -487,7 +487,7 @@ class LiveJobItem(BaseModel):
     safetyStatus: str = Field(default="Verified Safe", description="'Verified Safe', 'Caution / Unverified', or 'High Scam Risk'")
     modelSource: str = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
     riskSignals: List[str] = Field(default_factory=list, description="Trust and risk indicators")
-    description: str = Field(default="", description="Job overview, responsibilities, and requirements")
+    description: str = Field(default="", description="Comprehensive job overview, role specifications, core responsibilities, and required qualifications")
 
 class LiveJobsSearchRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -513,7 +513,7 @@ class RawExtractedJob(BaseModel):
     postedAt: str = Field(default="Today", description="Relative time posted e.g. 2 hours ago, 1 day ago")
     source: str = Field(default="Corporate Portal", description="Source portal e.g. LinkedIn, Bdjobs, Greenhouse, Indeed")
     applyUrl: str = Field(default="", description="Direct link or corporate portal URL")
-    description: str = Field(default="", description="Concise 2-3 sentence summary of the role, responsibilities, and required stack")
+    description: str = Field(default="", description="Comprehensive job description including role overview, core responsibilities, qualifications, and tech stack")
     cvMatchScore: int = Field(default=88, description="Relevance and qualification match with candidate CV (0-100)")
 
 class RawExtractedJobsList(BaseModel):

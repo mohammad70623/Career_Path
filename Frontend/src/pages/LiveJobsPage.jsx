@@ -27,6 +27,7 @@ import {
 import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
 import { MLFraudScannerCard } from '../components/jobs/MLFraudScannerCard';
+import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
 import { searchLiveJobsWithGuard } from '../services/api';
 
 export const LiveJobsPage = () => {
@@ -47,7 +48,7 @@ export const LiveJobsPage = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [safetyFilter, setSafetyFilter] = useState('all'); // 'all' | 'safe' | 'flagged'
   const [isFetching, setIsFetching] = useState(false);
-  const [expandedSignalsJobId, setExpandedSignalsJobId] = useState(null);
+  const [selectedJobForDetails, setSelectedJobForDetails] = useState(null);
 
   // High Scam Risk Warning Modal State
   const [warningModalJob, setWarningModalJob] = useState(null);
@@ -451,15 +452,15 @@ export const LiveJobsPage = () => {
             </div>
           ) : (
             filteredJobs.map((job) => {
-              const isSafe = job.safetyStatus === 'safe';
-              const isScam = job.safetyStatus === 'scam';
-              const isSignalsExpanded = expandedSignalsJobId === job.id;
+              const rawStatus = (job.safetyStatus || '').toLowerCase();
+              const isSafe = rawStatus.includes('safe');
+              const isScam = rawStatus.includes('scam') || rawStatus.includes('high') || (job.fraudProbability >= 70);
               const alreadySaved = isJobSaved(job.id);
 
               return (
                 <div
                   key={job.id}
-                  className={`bg-white border rounded-2xl p-5 shadow-2xs hover:shadow-sm transition-all ${
+                  className={`bg-white border rounded-2xl p-4 sm:p-5 shadow-2xs hover:shadow-sm transition-all ${
                     isScam
                       ? 'border-rose-300/80 hover:border-rose-400'
                       : isSafe
@@ -469,14 +470,17 @@ export const LiveJobsPage = () => {
                 >
                   {/* Top Card Row */}
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                    <div className="space-y-1 flex-1">
+                    <div className="space-y-1.5 flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-bold text-gray-900 leading-snug">
+                        <h3 className="text-base font-bold text-gray-900 leading-snug truncate" title={job.title}>
                           {job.title}
                         </h3>
+                        <span className="px-2 py-0.5 rounded text-[11px] font-medium text-gray-600 bg-gray-100 border border-gray-200">
+                          via {job.source || 'Direct'}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-3 text-xs text-gray-600 flex-wrap pt-0.5">
+                      <div className="flex items-center gap-3 text-xs text-gray-600 flex-wrap">
                         <span className="font-semibold text-gray-900 flex items-center gap-1">
                           <Building2 className="w-3.5 h-3.5 text-gray-400" />
                           {job.company}
@@ -485,145 +489,115 @@ export const LiveJobsPage = () => {
                           <MapPin className="w-3.5 h-3.5 text-gray-400" />
                           {job.location}
                         </span>
-                        <span className="flex items-center gap-1 text-gray-400">
-                          <Clock className="w-3.5 h-3.5" />
+                        <span className="px-2 py-0.5 rounded-md bg-gray-50 border border-gray-200 text-gray-600 font-medium text-[11px]">
+                          {job.jobType || 'Full-time'}
+                        </span>
+                        <span className="flex items-center gap-1 text-gray-400 text-[11px]">
+                          <Clock className="w-3 h-3" />
                           {job.postedAt}
                         </span>
                       </div>
                     </div>
 
-                    {/* CV Match & ML Safety Badges */}
+                    {/* Key Metrics: CV Match % & ML Safety Badges */}
                     <div className="flex sm:flex-col items-end gap-1.5 shrink-0">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-900 text-white">
-                        {job.cvMatchScore}% CV Match
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-900 text-white shadow-2xs">
+                        <Sparkles className="w-3 h-3 text-emerald-400" />
+                        {job.cvMatchScore}% Match
                       </span>
 
                       {/* Safety Badge */}
                       {isSafe ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          title={`Audited by ${job.modelSource || 'Custom ML Guard'}`}
+                        >
                           <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          <span>Verified Safe • {100 - job.fraudProbability}% Trust</span>
+                          <span>Verified Safe</span>
                         </span>
                       ) : isScam ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 animate-pulse">
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 animate-pulse"
+                          title={`Audited by ${job.modelSource || 'Custom ML Guard'}`}
+                        >
                           <ShieldAlert className="w-3 h-3 text-rose-600" />
-                          <span>Scam Alert • {job.fraudProbability}% Risk</span>
+                          <span>High Scam Risk</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200"
+                          title={`Audited by ${job.modelSource || 'Custom ML Guard'}`}
+                        >
                           <AlertTriangle className="w-3 h-3 text-amber-600" />
-                          <span>Caution • {job.fraudProbability}% Risk</span>
+                          <span>Caution</span>
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Metadata Chips: Salary, Type, Source */}
-                  <div className="flex items-center gap-2 mt-3 pt-3 border-t border-gray-100 flex-wrap text-xs">
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-gray-100 text-gray-900 font-semibold">
+                  {/* Compensation & Model Tag Row */}
+                  <div className="flex items-center justify-between gap-2 mt-2.5 pt-2.5 border-t border-gray-100 flex-wrap text-xs">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-gray-100 text-gray-900 font-semibold text-xs">
                       <DollarSign className="w-3.5 h-3.5 text-gray-500" />
-                      {job.salary}
+                      {job.salary || 'Competitive Market Rate'}
                     </span>
-                    <span className="px-2.5 py-1 rounded-md bg-gray-50 border border-gray-200 text-gray-600">
-                      {job.jobType}
-                    </span>
-                    <span className="px-2 py-0.5 rounded text-[11px] font-medium text-gray-500 bg-gray-100">
-                      via {job.source}
-                    </span>
-                    <span className="px-2 py-0.5 rounded text-[11px] font-mono text-gray-600 bg-gray-50 border border-gray-200">
+                    <span className="text-[11px] font-mono text-gray-400">
                       {job.modelSource || 'Custom ML Guard'}
                     </span>
                   </div>
 
-                  {/* Job Description Snippet */}
-                  <p className="text-xs text-gray-600 leading-relaxed mt-2.5 line-clamp-2">
-                    {job.description}
+                  {/* Brief 1-Line Truncated Preview */}
+                  <p className="text-sm text-slate-500 line-clamp-1 leading-relaxed mt-2" title={job.description}>
+                    {job.description ? job.description.replace(/(\r\n|\n|\r)/gm, ' ') : 'Detailed job specifications available in full view.'}
                   </p>
 
-                  {/* Expandable ML Risk Signals Drawer */}
-                  <div className="mt-3 pt-3 border-t border-gray-100">
-                    <button
-                      type="button"
-                      onClick={() => toggleSignals(job.id)}
-                      className="text-xs font-semibold text-gray-700 hover:text-gray-900 flex items-center gap-1.5 transition-colors"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Inspect ML Risk Signals ({job.riskSignals?.length || 0})</span>
-                      {isSignalsExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                  {/* Action Row */}
+                  <div className="flex items-center justify-between gap-2.5 mt-3 pt-3 border-t border-gray-100 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedJobForDetails(job)}
+                        className="btn btn-xs rounded-lg gap-1.5 font-semibold text-gray-800 bg-gray-100 hover:bg-gray-200 border-none transition-all shadow-2xs"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-gray-600" />
+                        <span>View Full Job Details</span>
+                      </button>
 
-                    {isSignalsExpanded && (
-                      <div className="mt-2.5 p-3.5 rounded-xl bg-gray-50 border border-gray-200 space-y-2 animate-fadeIn text-xs">
-                        <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block">
-                          Model Signal Breakdown:
-                        </span>
-                        <div className="space-y-1.5">
-                          {job.riskSignals && job.riskSignals.length > 0 ? (
-                            job.riskSignals.map((signal, sIdx) => (
-                              <div
-                                key={sIdx}
-                                className={`flex items-start gap-2 p-2 rounded-lg leading-relaxed ${
-                                  signal.type === 'risk'
-                                    ? 'bg-rose-50 text-rose-800 border border-rose-200'
-                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                }`}
-                              >
-                                {signal.type === 'risk' ? (
-                                  <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                                ) : (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                                )}
-                                <span>{signal.text}</span>
-                              </div>
-                            ))
-                          ) : (
-                            <p className="text-xs text-gray-500 italic">
-                              No explicit anomalies identified. Standard corporate listing.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Footer Action Buttons */}
-                  <div className="flex items-center justify-between gap-3 mt-4 pt-3 border-t border-gray-100">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveJob(job)}
-                      className={`btn btn-xs rounded-lg gap-1.5 font-semibold transition-all ${
-                        alreadySaved
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                          : 'btn-outline border-gray-300 text-gray-700 hover:bg-gray-100'
-                      }`}
-                    >
-                      {alreadySaved ? (
-                        <>
-                          <BookmarkCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Saved in Tracker</span>
-                        </>
-                      ) : (
-                        <>
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          <span>Save to Applications</span>
-                        </>
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveJob(job)}
+                        className={`btn btn-xs rounded-lg gap-1 font-semibold transition-all ${
+                          alreadySaved
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                            : 'btn-outline border-gray-300 text-gray-700 hover:bg-gray-100'
+                        }`}
+                      >
+                        {alreadySaved ? (
+                          <>
+                            <BookmarkCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Saved</span>
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="w-3.5 h-3.5 text-gray-500" />
+                            <span>Save to Applications</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
 
                     <button
                       type="button"
                       onClick={() => handleApplyClick(job)}
+                      disabled={isScam}
                       className={`btn btn-xs rounded-lg gap-1 font-semibold transition-all ${
                         isScam
-                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                          ? 'bg-rose-100 text-rose-500 border border-rose-200 cursor-not-allowed opacity-80'
                           : 'bg-gray-900 hover:bg-black text-white'
                       }`}
+                      title={isScam ? 'Application blocked due to High Scam Risk' : 'Apply on official career portal'}
                     >
-                      <span>{isScam ? 'Scam Alert • Review' : 'Apply Externally'}</span>
+                      <span>{isScam ? 'Scam Risk Blocked' : 'Apply Now'}</span>
                       <ExternalLink className="w-3 h-3" />
                     </button>
                   </div>
@@ -705,6 +679,13 @@ export const LiveJobsPage = () => {
           </div>
         </div>
       )}
+
+      {/* 5. FULL JOB POST DETAILS MODAL / DRAWER */}
+      <JobDetailsModal
+        job={selectedJobForDetails}
+        isOpen={Boolean(selectedJobForDetails)}
+        onClose={() => setSelectedJobForDetails(null)}
+      />
     </div>
   );
 };

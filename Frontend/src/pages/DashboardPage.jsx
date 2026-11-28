@@ -37,6 +37,7 @@ import toast from 'react-hot-toast';
 
 import { useCareer } from '../context/CareerContext';
 import { analyzeCVUniversal, searchLiveJobsWithGuard } from '../services/api';
+import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
 
 export const DashboardPage = () => {
   const navigate = useNavigate();
@@ -846,135 +847,12 @@ export const DashboardPage = () => {
         </div>
       </div>
 
-      {/* 5. JOB ML RISK INSPECTION MODAL */}
-      {selectedInspectionJob && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-fadeIn">
-          <div className="bg-white border border-gray-200 rounded-2xl max-w-xl w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-gray-100">
-              <div>
-                <span className="badge badge-sm font-semibold uppercase tracking-wider bg-gray-900 text-white mb-1">
-                  ML Fraud Audit Inspection
-                </span>
-                <h3 className="text-lg font-bold text-gray-900">
-                  {selectedInspectionJob.title}
-                </h3>
-                <p className="text-xs text-gray-600">
-                  {selectedInspectionJob.company} • {selectedInspectionJob.location}
-                </p>
-              </div>
-              <button
-                onClick={() => setSelectedInspectionJob(null)}
-                className="w-8 h-8 rounded-lg bg-gray-100 text-gray-500 hover:bg-gray-200 flex items-center justify-center shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Model & Score Banner */}
-            <div
-              className={`p-4 rounded-xl border flex items-center justify-between gap-3 ${
-                (selectedInspectionJob.safetyStatus || '').toLowerCase().includes('safe')
-                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
-                  : 'bg-rose-50/80 border-rose-200 text-rose-900'
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                    (selectedInspectionJob.safetyStatus || '').toLowerCase().includes('safe')
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-rose-100 text-rose-700'
-                  }`}
-                >
-                  {(selectedInspectionJob.safetyStatus || '').toLowerCase().includes('safe') ? (
-                    <ShieldCheck className="w-5 h-5" />
-                  ) : (
-                    <ShieldAlert className="w-5 h-5" />
-                  )}
-                </div>
-                <div>
-                  <span className="text-xs font-bold uppercase tracking-wider block">
-                    {selectedInspectionJob.safetyStatus === 'safe' || (selectedInspectionJob.safetyStatus || '').toLowerCase().includes('safe')
-                      ? 'Verified Safe Listing'
-                      : 'High Scam Risk Warning'}
-                  </span>
-                  <span className="text-[11px] font-mono opacity-80">
-                    {selectedInspectionJob.modelSource || 'Custom ML Guard (fake_job_models.joblib)'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="text-right">
-                <span className="text-2xl font-bold tracking-tight">
-                  {selectedInspectionJob.fraudProbability !== undefined ? selectedInspectionJob.fraudProbability : 5}%
-                </span>
-                <span className="text-[10px] uppercase font-semibold block opacity-75">
-                  Fraud Probability
-                </span>
-              </div>
-            </div>
-
-            {/* Notes / Description */}
-            <div className="space-y-1">
-              <span className="text-xs font-bold text-gray-900">Job Scope & Recruiter Message</span>
-              <p className="text-xs text-gray-600 bg-gray-50 p-3 rounded-xl border border-gray-200 leading-relaxed max-h-36 overflow-y-auto">
-                {selectedInspectionJob.notes || selectedInspectionJob.description || 'Standard corporate job listing.'}
-              </p>
-            </div>
-
-            {/* Risk / Trust Signals Breakdown */}
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-gray-900">Model Explanations & Risk Signals</span>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                {selectedInspectionJob.riskSignals && selectedInspectionJob.riskSignals.length > 0 ? (
-                  selectedInspectionJob.riskSignals.map((sig, sIdx) => {
-                    const text = typeof sig === 'string' ? sig : sig.text;
-                    const isRisk = typeof sig === 'object' && sig.type === 'risk' || text.toLowerCase().includes('risk') || text.toLowerCase().includes('red flag') || text.toLowerCase().includes('anomaly');
-                    return (
-                      <div
-                        key={sIdx}
-                        className={`p-2.5 rounded-lg text-xs leading-relaxed flex items-start gap-2 ${
-                          isRisk ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        }`}
-                      >
-                        {isRisk ? (
-                          <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                        )}
-                        <span>{text}</span>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <p className="text-xs text-gray-500 italic p-2 bg-gray-50 rounded-lg">
-                    Listing verified with 0 anomalous keyword spikes or advance-fee patterns.
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Footer Buttons */}
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
-              <button
-                onClick={() => setSelectedInspectionJob(null)}
-                className="btn btn-sm btn-outline border-gray-300 text-gray-700"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => {
-                  setSelectedInspectionJob(null);
-                  navigate('/jobs');
-                }}
-                className="btn btn-sm btn-primary rounded-xl"
-              >
-                Open Full ML Radar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 5. FULL JOB DETAILS & ML RISK INSPECTION MODAL */}
+      <JobDetailsModal
+        job={selectedInspectionJob}
+        isOpen={Boolean(selectedInspectionJob)}
+        onClose={() => setSelectedInspectionJob(null)}
+      />
     </div>
   );
 };
