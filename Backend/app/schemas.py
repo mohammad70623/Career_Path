@@ -377,11 +377,23 @@ class CoreModuleAuditItem(BaseModel):
     maxScore: int = Field(default=10, description="Max module score (10)")
     confidence: int = Field(default=94, description="Confidence rating for this module evaluation (0-100)")
     summary: str = Field(default="", description="Concise assessment of this module")
-    evidenceQuotes: List[str] = Field(default_factory=list, description="Direct snippets and extracted facts from CV")
-    issues: List[str] = Field(default_factory=list, description="Weaknesses, missing elements, or red flags detected")
+    evidenceQuotes: Union[List[str], str] = Field(default_factory=list, description="Direct snippets and extracted facts from CV")
+    issues: Union[List[str], str] = Field(default_factory=list, description="Weaknesses, missing elements, or red flags detected")
     actionableSolution: str = Field(default="", description="Step-by-step strategy to resolve issues")
     proposedRewrite: str = Field(default="", description="AI-generated ready-to-use replacement draft for weak sections")
     targetField: str = Field(default="", description="CV target field to update: 'summary', 'skills', 'experience', 'projects'")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_list_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in ["evidenceQuotes", "issues"]:
+                val = data.get(field)
+                if isinstance(val, str):
+                    data[field] = [val] if val.strip() else []
+                elif val is None:
+                    data[field] = []
+        return data
 
 class JDMatchResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -417,6 +429,25 @@ class CVAnalyzeResponse(BaseModel):
     modulesAudit: Optional[List[ModuleAuditItem]] = Field(default=None, description="Frontend-adapted 12 module array")
     gapAnalysis: Optional[GapAnalysisItem] = Field(default=None, description="Frontend-adapted gap analysis map")
     actionableSolutions: Optional[List[ActionableSolutionItem]] = Field(default=None, description="Frontend-adapted solutions array")
+
+    @model_validator(mode="before")
+    @classmethod
+    def sanitize_audit_items(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            modules = data.get("coreModulesAudit")
+            if isinstance(modules, list):
+                clean_mods = []
+                for idx, m in enumerate(modules):
+                    if isinstance(m, str):
+                        clean_mods.append({
+                            "id": idx + 1,
+                            "moduleName": f"Module {idx + 1}",
+                            "summary": m
+                        })
+                    elif isinstance(m, (dict, CoreModuleAuditItem)) or hasattr(m, "id"):
+                        clean_mods.append(m)
+                data["coreModulesAudit"] = clean_mods
+        return data
 
 # ============================================================================
 # Live Jobs & ML Fraud Guard Models

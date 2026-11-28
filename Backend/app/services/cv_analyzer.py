@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
+from pydantic import BaseModel, Field, ConfigDict
 
 backend_root = Path(__file__).resolve().parent.parent.parent
 load_dotenv(backend_root / ".env")
@@ -21,6 +22,55 @@ from app.schemas import (
     GapAnalysisItem,
     ActionableSolutionItem
 )
+
+# Streamlined compact LLM extraction schema to prevent token truncation & malformed array syntax
+class _CompactModuleItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: int = Field(default=1, description="Module numeric ID (1-12)")
+    moduleName: str = Field(default="", description="Exact module name (e.g. '1. CV Parsing', '3. Professional Summary')")
+    status: str = Field(default="Verified", description="'Verified', 'Needs Optimization', or 'Critical'")
+    score: int = Field(default=8, description="Score awarded out of 10")
+    summary: str = Field(default="", description="Concise assessment of this module")
+    evidenceQuote: str = Field(default="", description="Direct concise snippet or observation from CV")
+    issue: str = Field(default="", description="Identified weakness or gap (empty string if Verified)")
+    actionableSolution: str = Field(default="", description="Practical recommendation to resolve issue")
+    proposedRewrite: str = Field(default="", description="Ready-to-use replacement draft if Needs Optimization, else empty")
+    targetField: str = Field(default="", description="CV target field: 'summary', 'skills', 'experience', 'projects', or ''")
+
+class _LLMCompactAuditOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    detectedSector: str = Field(default="IT & Software", description="Detected industry sector out of 14 universal sectors")
+    occupationTier: str = Field(default="Mid-Level Specialist", description="Candidate career level: 'Entry / Associate', 'Mid-Level Specialist', or 'Senior / Lead Tier'")
+    overallQualityScore: int = Field(default=75, description="Calibrated holistic quality score (0-100). Must equal the sum of the 8 weightedScores.")
+    confidenceScore: int = Field(default=94, description="Evaluation confidence percentage (0-100)")
+    weightedScores: List[int] = Field(
+        default_factory=lambda: [12, 12, 15, 8, 7, 7, 8, 7],
+        description="List of exactly 8 integer scores summing to overallQualityScore corresponding to: [1. Content Quality (max 15), 2. Skills & Competencies (max 15), 3. Experience & Achievements (max 20), 4. Education & Qualifications (max 10), 5. Project / Portfolio (max 10), 6. Keyword Optimization (max 10), 7. ATS Compatibility (max 10), 8. Professional Presentation (max 10)]"
+    )
+    weightedEvidences: List[str] = Field(
+        default_factory=list,
+        description="List of exactly 8 concise evidence strings justifying the scores for each of the 8 criteria respectively"
+    )
+    moduleAudits: List[_CompactModuleItem] = Field(
+        default_factory=list,
+        description="List of exactly 12 core audited modules (IDs 1 through 12)"
+    )
+    matchedSkills: List[str] = Field(default_factory=list, description="Top verified skills present on the CV")
+    missingSkills: List[str] = Field(default_factory=list, description="Top critical high-demand skills missing for the role/sector")
+    redFlags: List[RedFlagItem] = Field(default_factory=list, description="Detected timeline gaps, formatting anomalies, or credibility issues")
+    jdMatchResult: Optional[JDMatchResult] = Field(default=None, description="Detailed match analysis if mode is 'jd_match' and job description provided")
+
+# Standard 8-criterion specifications (summing to 100 max points)
+CRITERIA_DEFS = [
+    ("Content Quality", 15),
+    ("Skills & Competencies", 15),
+    ("Experience & Achievements", 20),
+    ("Education & Qualifications", 10),
+    ("Project / Portfolio", 10),
+    ("Keyword Optimization", 10),
+    ("ATS Compatibility", 10),
+    ("Professional Presentation", 10),
+]
 
 # 14 Universal Industry Sectors & their key competency taxonomies
 SECTOR_TAXONOMY: Dict[str, Dict[str, Any]] = {
@@ -435,7 +485,9 @@ def _enrich_compatibility_fields(res: CVAnalyzeResponse, mode: str, sector: str)
 async def analyze_cv_profile(req: CVAnalyzeRequest) -> CVAnalyzeResponse:
     """
     Step 6B: Hybrid Deterministic + OpenAI Evidence-Based Engine.
-    Executes Step 1 (Deterministic Python Pre-Audit) followed by Step 2 (OpenAI Structured Semantic Audit).
+    Executes Step 1 (Deterministic Python Pre-Audit) followed by Step 2 (OpenAI Compact Structured Semantic Audit).
+    Uses a streamlined compact schema with max_tokens=2500 and strict scoring calibration to prevent
+    token truncation, malformed array strings ('id:4,'), and score inflation.
     """
     # Step 1: Deterministic validation on actual candidate profile
     validation = run_deterministic_validation(req.cv)
@@ -447,12 +499,13 @@ async def analyze_cv_profile(req: CVAnalyzeRequest) -> CVAnalyzeResponse:
     try:
         llm = ChatOpenAI(
             model="gpt-4o-mini",
-            temperature=0.1,
+            temperature=0.15,
+            max_tokens=2500,
             api_key=api_key,
             timeout=45.0,
             max_retries=2
         )
-        structured_llm = llm.with_structured_output(CVAnalyzeResponse, method="function_calling")
+        structured_llm = llm.with_structured_output(_LLMCompactAuditOutput, method="function_calling")
 
         sector = req.sector if req.sector in SECTOR_TAXONOMY else "IT & Software"
         sec_tax = SECTOR_TAXONOMY.get(sector, SECTOR_TAXONOMY["IT & Software"])
@@ -460,35 +513,38 @@ async def analyze_cv_profile(req: CVAnalyzeRequest) -> CVAnalyzeResponse:
         system_prompt = (
             f"You are a premier Executive CV Auditor and ATS Optimization Strategist specializing in the '{sector}' industry sector.\n"
             "Analyze the candidate's curriculum vitae against real-world hiring criteria, ATS algorithmic scoring, and modern industry standards.\n\n"
-            "MANDATORY EVALUATION RULES:\n"
-            "1. WEIGHTED BREAKDOWN (Must sum exactly out of 100):\n"
-            "   - Content Quality (maxScore: 15)\n"
-            "   - Skills & Competencies (maxScore: 15)\n"
-            "   - Experience & Achievements (maxScore: 20)\n"
-            "   - Education & Qualifications (maxScore: 10)\n"
-            "   - Project / Portfolio (maxScore: 10)\n"
-            "   - Keyword Optimization (maxScore: 10)\n"
-            "   - ATS Compatibility (maxScore: 10)\n"
-            "   - Professional Presentation (maxScore: 10)\n"
-            "   The sum of these 8 criteria scores MUST equal overallQualityScore.\n"
-            "2. CORE MODULES AUDIT (Exactly 12 Modules with matching names):\n"
-            "   1. CV Parsing\n"
-            "   2. Personal Information\n"
-            "   3. Professional Summary\n"
-            "   4. Education Analysis\n"
-            "   5. Skills Analysis\n"
-            "   6. Experience Analysis\n"
-            "   7. Project Analysis\n"
-            "   8. Achievement Analysis\n"
-            "   9. Keyword Analysis\n"
-            "   10. ATS Compatibility\n"
-            "   11. Content Quality\n"
-            "   12. Career Profile Analysis\n"
-            "   Quote real evidence from the CV in 'evidenceQuotes'.\n"
-            "3. ACTIONABLE SOLUTIONS & REWRITES:\n"
-            "   For any module with status 'Needs Optimization' (specifically Summary, Skills, Experience, or Projects), you MUST provide a high-impact, ready-to-use 'proposedRewrite' and set 'targetField' ('summary', 'skills', 'experience', or 'projects').\n"
-            "4. JD MATCHING:\n"
-            f"   If mode is 'jd_match' and job_description is provided, compute an accurate 'jdMatchResult' comparing candidate competencies against the provided requirements."
+            "CRITICAL SCORING CALIBRATION RULES (DO NOT INFLATE SCORES):\n"
+            "- Thin / Entry-Level Profiles (brief work history, sparse bullet points, missing quantifiable metrics): Score strictly between 62 and 76.\n"
+            "- Mid-Level Profiles (solid foundation, 2-5 years experience, moderate metrics, standard skills): Score strictly between 77 and 86.\n"
+            "- Senior / Deeply Quantified Profiles (extensive tenure, leadership, explicit revenue/throughput/latency metrics): Score strictly between 88 and 95.\n"
+            "- Thin, brief, or entry-level CVs must NEVER be awarded 90+.\n\n"
+            "EVALUATION CRITERIA (8 Dimensions, Must Sum to overallQualityScore):\n"
+            "You must supply an array of exactly 8 integer scores in 'weightedScores' and 8 concise justification strings in 'weightedEvidences' corresponding to:\n"
+            "1. Content Quality (maxScore: 15)\n"
+            "2. Skills & Competencies (maxScore: 15)\n"
+            "3. Experience & Achievements (maxScore: 20)\n"
+            "4. Education & Qualifications (maxScore: 10)\n"
+            "5. Project / Portfolio (maxScore: 10)\n"
+            "6. Keyword Optimization (maxScore: 10)\n"
+            "7. ATS Compatibility (maxScore: 10)\n"
+            "8. Professional Presentation (maxScore: 10)\n"
+            "Each score must not exceed its maxScore. The sum of these 8 scores MUST EQUAL overallQualityScore.\n\n"
+            "CORE MODULES AUDIT (Exactly 12 Modules with IDs 1 to 12):\n"
+            "Provide exactly 12 items in 'moduleAudits' with these exact module names:\n"
+            "1. CV Parsing\n"
+            "2. Personal Information\n"
+            "3. Professional Summary\n"
+            "4. Education Analysis\n"
+            "5. Skills Analysis\n"
+            "6. Experience Analysis\n"
+            "7. Project Analysis\n"
+            "8. Achievement Analysis\n"
+            "9. Keyword Analysis\n"
+            "10. ATS Compatibility\n"
+            "11. Content Quality\n"
+            "12. Career Profile Analysis\n\n"
+            "For modules with status 'Needs Optimization' (specifically Summary, Skills, Experience, or Projects), provide a high-impact, ready-to-use 'proposedRewrite' and set 'targetField' ('summary', 'skills', 'experience', or 'projects'). For modules with status 'Verified', 'proposedRewrite' can be empty.\n"
+            "If mode is 'jd_match' and job_description is provided, compute an accurate 'jdMatchResult' comparing candidate competencies against the provided requirements."
         )
 
         clean = req.cv.to_clean_text()
@@ -523,17 +579,98 @@ async def analyze_cv_profile(req: CVAnalyzeRequest) -> CVAnalyzeResponse:
             {"role": "user", "content": user_content}
         ]
 
-        result: CVAnalyzeResponse = await structured_llm.ainvoke(messages)
+        llm_out: _LLMCompactAuditOutput = await structured_llm.ainvoke(messages)
 
-        # Enforce exact math on weighted breakdown sum
-        calculated_total = sum(w.score for w in result.weightedBreakdown)
-        if calculated_total > 0:
-            result.overallQualityScore = calculated_total
+        # Standard 8-criterion specifications
+        CRITERIA_DEFS = [
+            ("Content Quality", 15),
+            ("Skills & Competencies", 15),
+            ("Experience & Achievements", 20),
+            ("Education & Qualifications", 10),
+            ("Project / Portfolio", 10),
+            ("Keyword Optimization", 10),
+            ("ATS Compatibility", 10),
+            ("Professional Presentation", 10),
+        ]
+
+        weighted_items: List[WeightedCriterion] = []
+        raw_scores = llm_out.weightedScores if isinstance(llm_out.weightedScores, list) and len(llm_out.weightedScores) == 8 else [12, 12, 15, 8, 7, 7, 8, 7]
+        raw_evidences = llm_out.weightedEvidences if isinstance(llm_out.weightedEvidences, list) and len(llm_out.weightedEvidences) == 8 else ["" for _ in range(8)]
+
+        for idx, (c_name, c_max) in enumerate(CRITERIA_DEFS):
+            s = raw_scores[idx] if idx < len(raw_scores) else int(c_max * 0.75)
+            clamped = max(0, min(c_max, s))
+            ev = str(raw_evidences[idx]).strip() if idx < len(raw_evidences) and str(raw_evidences[idx]).strip() else f"Evaluated against {sector} industry standards."
+            pct = int((clamped / c_max) * 100) if c_max > 0 else 0
+            weighted_items.append(WeightedCriterion(
+                name=c_name,
+                score=clamped,
+                maxScore=c_max,
+                percentage=pct,
+                confidence=llm_out.confidenceScore or 94,
+                evidence=ev
+            ))
+
+        total_score = sum(w.score for w in weighted_items)
+
+        # Fallback dictionary to guarantee 12 modules even if LLM omits any module ID
+        fallback_resp = build_deterministic_fallback(req, validation)
+        fallback_mods_by_id = {m.id: m for m in fallback_resp.coreModulesAudit}
+
+        core_modules: List[CoreModuleAuditItem] = []
+        seen_ids = set()
+
+        if isinstance(llm_out.moduleAudits, list):
+            for m in llm_out.moduleAudits:
+                if not hasattr(m, 'id') or m.id in seen_ids or m.id < 1 or m.id > 12:
+                    continue
+                seen_ids.add(m.id)
+                fb = fallback_mods_by_id.get(m.id)
+                mod_name = m.moduleName or (fb.moduleName if fb else f"Module {m.id}")
+                quotes = [m.evidenceQuote.strip()] if m.evidenceQuote and m.evidenceQuote.strip() else (fb.evidenceQuotes if fb else [])
+                issues_list = [m.issue.strip()] if m.issue and m.issue.strip() else (fb.issues if fb else [])
+                rewrite = m.proposedRewrite.strip() if m.proposedRewrite and m.proposedRewrite.strip() else (fb.proposedRewrite if fb and m.status == "Needs Optimization" else "")
+                target = m.targetField.strip() if m.targetField and m.targetField.strip() else (fb.targetField if fb and rewrite else "")
+
+                core_modules.append(CoreModuleAuditItem(
+                    id=m.id,
+                    moduleName=mod_name,
+                    status=m.status if m.status in ["Verified", "Needs Optimization", "Critical"] else "Verified",
+                    score=max(0, min(10, m.score)),
+                    maxScore=10,
+                    confidence=llm_out.confidenceScore or 94,
+                    summary=m.summary or (fb.summary if fb else ""),
+                    evidenceQuotes=quotes,
+                    issues=issues_list,
+                    actionableSolution=m.actionableSolution or (fb.actionableSolution if fb else ""),
+                    proposedRewrite=rewrite,
+                    targetField=target
+                ))
+
+        # Guarantee all 12 modules exist (1 through 12)
+        for mod_id in range(1, 13):
+            if mod_id not in seen_ids and mod_id in fallback_mods_by_id:
+                core_modules.append(fallback_mods_by_id[mod_id])
+
+        core_modules.sort(key=lambda x: x.id)
+
+        result = CVAnalyzeResponse(
+            detectedSector=llm_out.detectedSector or sector,
+            occupationTier=llm_out.occupationTier or ("Senior / Specialist Tier" if total_score >= 85 else "Mid-Level Professional"),
+            overallQualityScore=total_score,
+            confidenceScore=llm_out.confidenceScore or 94,
+            weightedBreakdown=weighted_items,
+            coreModulesAudit=core_modules,
+            jdMatchResult=llm_out.jdMatchResult,
+            matchedSkills=llm_out.matchedSkills or val["extracted_skills"][:5] or ["Core Competency"],
+            missingSkills=llm_out.missingSkills or [],
+            redFlags=llm_out.redFlags or []
+        )
 
         _enrich_compatibility_fields(result, req.mode, req.sector)
         return result
 
     except Exception as e:
-        # Fall back seamlessly to deterministic engine if OpenAI is blocked or offline
+        # Fall back seamlessly to deterministic engine if OpenAI is blocked, rate-limited, or offline
         print(f"[cv_analyzer] Structured LLM execution notice: {e}. Utilizing deterministic engine.")
         return build_deterministic_fallback(req, validation)
