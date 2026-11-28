@@ -226,173 +226,28 @@ export const initialJobFilters = {
 };
 
 /**
- * Authentic Baseline Discovered Jobs for Live Jobs & ML Guard Feed
+ * Authentic Baseline Discovered Jobs for Live Jobs & ML Guard Feed (Initialized empty - 100% dynamic per candidate CV)
  */
-export const initialLiveJobs = [
-  {
-    id: 'job-live-1',
-    title: 'Senior Machine Learning & Systems Engineer',
-    company: 'Brain Station 23',
-    location: 'Dhaka, Bangladesh',
-    salary: 'BDT 160,000 – 240,000 / mo',
-    jobType: 'Full-time • Hybrid',
-    postedAt: '3 hours ago',
-    source: 'Corporate Careers',
-    applyUrl: 'https://brainstation-23.com/careers',
-    cvMatchScore: 96,
-    fraudProbability: 4,
-    safetyStatus: 'safe',
-    riskSignals: [
-      { type: 'trust', text: 'Verified corporate domain (brainstation-23.com)' },
-      { type: 'trust', text: 'Physical office registered at Mohakhali C/A, Dhaka' },
-      { type: 'trust', text: 'Salary aligned with South Asian senior engineering benchmarks' },
-      { type: 'trust', text: 'Clear technical requirements (PyTorch, FastAPI, Docker, Kubernetes)' }
-    ],
-    description: 'We are seeking an experienced ML Engineer to design and deploy real-time low-latency financial fraud detection and recommendation models. The role involves managing distributed PyTorch pipelines and deploying on Triton/Kubernetes.'
-  },
-  {
-    id: 'job-live-2',
-    title: 'Lead AI Platform Architect',
-    company: 'bKash Limited',
-    location: 'Dhaka, Bangladesh',
-    salary: 'BDT 190,000 – 320,000 / mo',
-    jobType: 'Full-time • On-site',
-    postedAt: '1 day ago',
-    source: 'LinkedIn Talent',
-    applyUrl: 'https://bkash.com/career',
-    cvMatchScore: 92,
-    fraudProbability: 2,
-    safetyStatus: 'safe',
-    riskSignals: [
-      { type: 'trust', text: 'Tier-1 regulated financial institution' },
-      { type: 'trust', text: 'Official enterprise recruiting portal' },
-      { type: 'trust', text: 'Standard multi-stage technical and behavioral review' }
-    ],
-    description: 'Lead the next generation of scalable AI microservices for Bangladesh\'s largest MFS platform. You will spearhead high-throughput transaction anomaly modeling and mentor junior data science squads.'
-  },
-  {
-    id: 'job-live-3',
-    title: 'Remote Data Entry & Form Filling (Registration Fee Mandatory)',
-    company: 'Online Freelance Direct Network',
-    location: 'Remote / Telegram Only',
-    salary: 'BDT 90,000 – 150,000 / week',
-    jobType: 'Part-time • Remote',
-    postedAt: '4 hours ago',
-    source: 'Telegram Channel',
-    applyUrl: 'https://t.me/freelance_fast_cash_bd',
-    cvMatchScore: 34,
-    fraudProbability: 88,
-    safetyStatus: 'scam',
-    riskSignals: [
-      { type: 'risk', text: 'Severe Red Flag: Candidate required to pay refundable registration & software activation fee ($25 / BDT 3,000)' },
-      { type: 'risk', text: 'Recruiter communication restricted exclusively to Telegram channel' },
-      { type: 'risk', text: 'Unrealistic compensation (BDT 150,000/week for basic data entry without technical prerequisites)' },
-      { type: 'risk', text: 'Anonymous organization with zero registered corporate records or physical presence' }
-    ],
-    description: 'URGENT HIRING: Earn up to 150K weekly from home! Simple copy paste and form submission work. No technical experience required. To activate assignment software, candidate must send 3000 BDT security deposit via bKash/Nagad.'
-  },
-  {
-    id: 'job-live-4',
-    title: 'Data & Computer Vision Engineer',
-    company: 'ShopUp Labs',
-    location: 'Dhaka, Bangladesh',
-    salary: 'BDT 140,000 – 220,000 / mo',
-    jobType: 'Full-time • Hybrid',
-    postedAt: '2 days ago',
-    source: 'Bdjobs Verified',
-    applyUrl: 'https://shopup.com.bd',
-    cvMatchScore: 89,
-    fraudProbability: 6,
-    safetyStatus: 'safe',
-    riskSignals: [
-      { type: 'trust', text: 'Verified logistics enterprise with active venture backing' },
-      { type: 'trust', text: 'Published LinkedIn employee roster (>500 staff)' },
-      { type: 'trust', text: 'Standard corporate interview process without fee requests' }
-    ],
-    description: 'Seeking a CV & deep learning specialist to automate warehouse package scanning and route optimization algorithms utilizing OpenCV and YOLO.'
-  },
-  {
-    id: 'job-live-5',
-    title: 'Global AI Model Evaluator ($500/Day via WhatsApp)',
-    company: 'International Data Talent Inc',
-    location: 'Remote / Global',
-    salary: '$3,500 / week',
-    jobType: 'Contract • Remote',
-    postedAt: '6 hours ago',
-    source: 'WhatsApp Invite',
-    applyUrl: 'https://wa.me/message/FAKEJOBSCAMP9',
-    cvMatchScore: 42,
-    fraudProbability: 92,
-    safetyStatus: 'scam',
-    riskSignals: [
-      { type: 'risk', text: 'Unsolicited WhatsApp recruiter outreach from non-business phone number' },
-      { type: 'risk', text: 'Free webmail contact address (talent_recruit_global24@gmail.com)' },
-      { type: 'risk', text: 'Promises $500 daily for clicking tasks without formal contract' },
-      { type: 'risk', text: 'Demands cryptocurrency wallet connection for task settlement' }
-    ],
-    description: 'Work from home 2 hours daily evaluating AI responses. Immediate payment $500/day. Message our hiring manager directly on WhatsApp. Complete 3 trial tasks to receive your first payout.'
-  },
-  {
-    id: 'job-live-6',
-    title: 'Applied AI & Python Developer',
-    company: 'Optimizely Asia Tech Hub',
-    location: 'Dhaka, Bangladesh',
-    salary: 'BDT 150,000 – 260,000 / mo',
-    jobType: 'Full-time • Hybrid',
-    postedAt: '3 days ago',
-    source: 'Greenhouse Board',
-    applyUrl: 'https://boards.greenhouse.io/optimizely',
-    cvMatchScore: 94,
-    fraudProbability: 3,
-    safetyStatus: 'safe',
-    riskSignals: [
-      { type: 'trust', text: 'Public SaaS company with global enterprise presence' },
-      { type: 'trust', text: 'Official Greenhouse applicant tracking system link' },
-      { type: 'trust', text: 'Competitive health insurance, provident fund, and stock options' }
-    ],
-    description: 'Build enterprise experimentation and personalization engines using Python, FastAPI, and AWS. Ideal for engineers with experience in high-concurrency microservices and real-time experimentation.'
-  }
-];
+export const initialLiveJobs = [];
 
 /**
- * Baseline Audit & Scan History for ML Fraud Guard
+ * Baseline Audit & Scan History for ML Fraud Guard (Initialized empty - 100% dynamic per candidate CV)
  */
-export const initialFraudScanHistory = [
-  {
-    id: 'scan-1',
-    jobTitle: 'Remote Data Entry & Form Filling',
-    company: 'Online Freelance Direct Network',
-    offeredSalary: 'BDT 90,000 – 150,000 / week',
-    recruiterContact: 't.me/freelance_fast_cash_bd',
-    timestamp: 'Today at 01:15 AM',
-    fraudProbability: 88,
-    safetyStatus: 'scam',
-    confidence: 94,
-    verdictSummary: 'High probability of fraudulent recruitment. The listing requests upfront payments for software activation and directs communication to a Telegram group.',
-    signals: [
-      { type: 'risk', text: 'Upfront registration fee demanded via mobile financial services' },
-      { type: 'risk', text: 'Telegram redirect channel with anonymous administrators' },
-      { type: 'risk', text: 'Compensation deviates 450% above regional market median' }
-    ]
-  },
-  {
-    id: 'scan-2',
-    jobTitle: 'Senior Machine Learning & Systems Engineer',
-    company: 'Brain Station 23',
-    offeredSalary: 'BDT 160,000 – 240,000 / mo',
-    recruiterContact: 'hr@brainstation-23.com',
-    timestamp: 'Yesterday at 04:30 PM',
-    fraudProbability: 4,
-    safetyStatus: 'safe',
-    confidence: 97,
-    verdictSummary: 'Verified authentic corporate listing. Organization has established registered legal entity, corporate domain email, and realistic compensation.',
-    signals: [
-      { type: 'trust', text: 'Official corporate domain email (@brainstation-23.com)' },
-      { type: 'trust', text: 'Registered enterprise headquarters in Mohakhali, Dhaka' },
-      { type: 'trust', text: 'No upfront fee requests or informal communication channels' }
-    ]
-  }
-];
+export const initialFraudScanHistory = [];
+
+/**
+ * Computes a dynamic CV fingerprint hash to instantly detect edits or uploads
+ */
+export const computeCvFingerprint = (cv, file) => {
+  if (!cv) return 'empty';
+  const name = (cv.fullName || '').trim().toLowerCase();
+  const role = (cv.targetRole || '').trim().toLowerCase();
+  const skills = typeof cv.skills === 'string' ? cv.skills.trim().toLowerCase() : JSON.stringify(cv.skills || []);
+  const exp = typeof cv.experience === 'string' ? cv.experience.slice(0, 100) : JSON.stringify(cv.experience || []).slice(0, 100);
+  const fileName = file?.name || '';
+  const fileSample = (file?.rawText || '').slice(0, 200);
+  return `${name}|${role}|${skills}|${exp}|${fileName}|${fileSample}`;
+};
 
 export const CareerContext = createContext(null);
 
@@ -419,30 +274,54 @@ export const CareerProvider = ({ children }) => {
     status: 'Active (Online)'
   };
 
-  const [liveJobs, setLiveJobs] = useState(initialLiveJobs);
+  const [liveJobs, setLiveJobs] = useState([]);
+  const [fraudScanHistory, setFraudScanHistory] = useState([]);
+  const [scamStats, setScamStats] = useState({
+    verifiedCount: 0,
+    blockedCount: 0,
+    totalScanned: 0
+  });
 
-  const [fraudScanHistory, setFraudScanHistory] = useState(() => {
+  // Dynamic CV Versioning & Fingerprint to automatically invalidate stale caches
+  const [cvHash, setCvHash] = useState(() => computeCvFingerprint(initialCvData, null));
+  const [cvVersion, setCvVersion] = useState(Date.now());
+
+  // Invalidate stale career trajectories, jobs, audits, and caches
+  const invalidateCvCaches = (newCv = cvData, newFile = uploadedFile) => {
+    setCareerTrajectories(null);
+    setCvAnalysis(null);
+    setLiveJobs([]);
+    setFraudScanHistory([]);
+    setScamStats({ verifiedCount: 0, blockedCount: 0, totalScanned: 0 });
+    setRoadmapsByRole({});
     try {
-      const saved = localStorage.getItem('career_fraud_scan_history');
-      return saved ? JSON.parse(saved) : initialFraudScanHistory;
-    } catch {
-      return initialFraudScanHistory;
+      localStorage.removeItem('career_scam_stats');
+      localStorage.removeItem('career_fraud_scan_history');
+      localStorage.removeItem('career_analysis_cache');
+      localStorage.removeItem('career_live_jobs');
+      localStorage.removeItem('career_completed_milestones');
+    } catch (e) {
+      console.warn('[CareerContext] Storage cleanup error:', e);
     }
-  });
+    const newFingerprint = computeCvFingerprint(newCv, newFile);
+    setCvHash(newFingerprint);
+    setCvVersion(Date.now());
+  };
 
-  const [scamStats, setScamStats] = useState(() => {
-    try {
-      const saved = localStorage.getItem('career_scam_stats');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    const safe = initialLiveJobs.filter((j) => j.safetyStatus === 'safe').length;
-    const blocked = initialLiveJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
-    return {
-      verifiedCount: safe || 142,
-      blockedCount: blocked || 3,
-      totalScanned: initialLiveJobs.length + initialFraudScanHistory.length
-    };
-  });
+  // Wrapped updater for uploadedFile that triggers cache invalidation
+  const handleSetUploadedFile = (file) => {
+    setUploadedFile(file);
+    invalidateCvCaches(cvData, file);
+  };
+
+  // Wrapped updater for cvData that triggers cache invalidation
+  const handleSetCvData = (updater) => {
+    setCvData((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      invalidateCvCaches(next, uploadedFile);
+      return next;
+    });
+  };
 
   // Update live jobs and synchronize global ML Guard telemetry
   const updateLiveJobsWithTelemetry = (newJobs) => {
@@ -527,15 +406,6 @@ export const CareerProvider = ({ children }) => {
   const [targetSector, setTargetSector] = useState('IT & Software');
   const [jobDescriptionText, setJobDescriptionText] = useState('');
 
-  // Dynamic CV Versioning to automatically invalidate stale caches
-  const [cvVersion, setCvVersion] = useState(Date.now());
-
-  // Invalidate stale career trajectories and CV audit caches
-  const invalidateCvCaches = () => {
-    setCareerTrajectories(null);
-    setCvAnalysis(null);
-    setCvVersion(Date.now());
-  };
 
   // Helper method to safely update any top-level key of cvData
   const updateCvField = (field, value) => {
@@ -726,20 +596,23 @@ export const CareerProvider = ({ children }) => {
   const value = {
     // Complete CV State & handlers
     cvData,
-    setCvData,
+    setCvData: handleSetCvData,
+    rawSetCvData: setCvData,
     updateCvField,
     applyCvSolution,
     addSkillToCv,
     resetCvData,
 
-    // Dynamic CV Versioning & Cache Invalidation
+    // Dynamic CV Versioning, Fingerprint & Cache Invalidation
+    cvHash,
     cvVersion,
     setCvVersion,
     invalidateCvCaches,
 
     // Uploaded Original Document State
     uploadedFile,
-    setUploadedFile,
+    setUploadedFile: handleSetUploadedFile,
+    rawSetUploadedFile: setUploadedFile,
 
     // Dynamic Career Trajectories (with careerPaths alias)
     careerTrajectories,
