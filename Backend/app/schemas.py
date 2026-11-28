@@ -474,6 +474,7 @@ class JobFraudCheckResponse(BaseModel):
 class LiveJobItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default="", description="Unique job listing ID")
+    source_id: Optional[int] = Field(default=None, description="Index reference to Tavily source item")
     title: str = Field(default="", description="Job title")
     company: str = Field(default="", description="Company name")
     location: str = Field(default="", description="Job location")
@@ -481,6 +482,8 @@ class LiveJobItem(BaseModel):
     jobType: str = Field(default="Full-time", description="Job type, e.g. Full-time, Hybrid, Remote")
     postedAt: str = Field(default="Recently", description="Posting timestamp or relative age")
     source: str = Field(default="Direct Portal", description="Job board source e.g. LinkedIn, Bdjobs, Greenhouse")
+    sourcePlatform: str = Field(default="Company Career Portal", description="Classified source platform e.g. Company Career Portal, LinkedIn, Bdjobs, Indeed, Social Media Post")
+    domainHostname: str = Field(default="", description="Clean verified domain name e.g. careers.bkash.com, linkedin.com, bdjobs.com")
     applyUrl: str = Field(default="", description="Direct application link")
     cvMatchScore: int = Field(default=85, description="Candidate CV match percentage (0-100)")
     fraudProbability: int = Field(default=5, description="Scam probability score (0-100)")
@@ -502,9 +505,11 @@ class LiveJobsSearchResponse(BaseModel):
     verifiedSafeCount: int = Field(default=0, description="Count of verified safe listings")
     flaggedCount: int = Field(default=0, description="Count of caution or scam listings")
     queryUsed: str = Field(default="", description="Exact search query used for live web crawl")
+    modelSource: str = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name")
 
 class RawExtractedJob(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    source_id: int = Field(default=0, description="Integer index referencing the exact provided Tavily search result [Source ID: X]")
     title: str = Field(default="", description="Job title")
     company: str = Field(default="", description="Company name")
     location: str = Field(default="", description="City, Country or Remote")
@@ -512,6 +517,8 @@ class RawExtractedJob(BaseModel):
     jobType: str = Field(default="Full-time • Hybrid", description="Employment type and work mode")
     postedAt: str = Field(default="Today", description="Relative time posted e.g. 2 hours ago, 1 day ago")
     source: str = Field(default="Corporate Portal", description="Source portal e.g. LinkedIn, Bdjobs, Greenhouse, Indeed")
+    sourcePlatform: str = Field(default="Company Career Portal", description="Classified platform: 'Company Career Portal', 'LinkedIn', 'Bdjobs', 'Indeed', 'Social Media Post (Facebook/X)', etc.")
+    domainHostname: str = Field(default="", description="Clean domain name of the job listing source")
     applyUrl: str = Field(default="", description="Direct link or corporate portal URL")
     description: str = Field(default="", description="Comprehensive job description including role overview, core responsibilities, qualifications, and tech stack")
     cvMatchScore: int = Field(default=88, description="Relevance and qualification match with candidate CV (0-100)")

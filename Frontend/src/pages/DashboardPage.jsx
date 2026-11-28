@@ -801,8 +801,14 @@ export const DashboardPage = () => {
                           {noteText}
                         </div>
                       </td>
-                      <td className="font-semibold text-base-content/85 min-w-[130px]" title={job.company}>
-                        {job.company}
+                      <td className="font-semibold text-base-content/85 min-w-[130px]">
+                        <div title={job.company}>{job.company}</div>
+                        {job.domainHostname && (
+                          <div className="text-[10px] text-gray-400 font-mono flex items-center gap-1 mt-0.5" title={`Verified domain: ${job.domainHostname}`}>
+                            <Globe className="w-2.5 h-2.5 text-gray-400" />
+                            <span>{job.domainHostname}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="text-base-content/65 whitespace-nowrap" title={job.location}>
                         {job.location}

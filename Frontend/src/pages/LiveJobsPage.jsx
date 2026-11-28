@@ -475,9 +475,15 @@ export const LiveJobsPage = () => {
                         <h3 className="text-base font-bold text-gray-900 leading-snug truncate" title={job.title}>
                           {job.title}
                         </h3>
-                        <span className="px-2 py-0.5 rounded text-[11px] font-medium text-gray-600 bg-gray-100 border border-gray-200">
-                          via {job.source || 'Direct'}
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-gray-700 bg-gray-100 border border-gray-200">
+                          {job.sourcePlatform || job.source || 'Direct'}
                         </span>
+                        {job.domainHostname && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono text-gray-500 bg-gray-50 border border-gray-200" title={`Direct source: ${job.applyUrl}`}>
+                            <Globe className="w-3 h-3 text-gray-400" />
+                            {job.domainHostname}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-3 text-xs text-gray-600 flex-wrap">
@@ -590,15 +596,14 @@ export const LiveJobsPage = () => {
                       type="button"
                       onClick={() => handleApplyClick(job)}
                       disabled={isScam}
-                      className={`btn btn-xs rounded-lg gap-1 font-semibold transition-all ${
+                      className={`btn btn-xs rounded-lg gap-1.5 font-semibold transition-all ${
                         isScam
                           ? 'bg-rose-100 text-rose-500 border border-rose-200 cursor-not-allowed opacity-80'
                           : 'bg-gray-900 hover:bg-black text-white'
                       }`}
-                      title={isScam ? 'Application blocked due to High Scam Risk' : 'Apply on official career portal'}
+                      title={isScam ? 'Application blocked due to High Scam Risk' : `Apply directly at ${job.domainHostname || job.company}`}
                     >
-                      <span>{isScam ? 'Scam Risk Blocked' : 'Apply Now'}</span>
-                      <ExternalLink className="w-3 h-3" />
+                      <span>{isScam ? 'Scam Risk Blocked' : 'Apply at Original Source ↗'}</span>
                     </button>
                   </div>
                 </div>

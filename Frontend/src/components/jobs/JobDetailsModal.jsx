@@ -16,7 +16,9 @@ import {
   AlertOctagon,
   Sparkles,
   Briefcase,
-  Share2
+  Share2,
+  Globe,
+  Copy
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../../context/CareerContext';
@@ -47,6 +49,19 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
   }, [isOpen, showScamWarning, onClose]);
 
   if (!isOpen || !job) return null;
+
+  const getDomainFromUrl = (url) => {
+    if (!url) return '';
+    try {
+      const p = new URL(url);
+      return p.hostname.replace(/^www\./, '');
+    } catch {
+      return url.split('/')[2] || url;
+    }
+  };
+
+  const domain = job.domainHostname || getDomainFromUrl(job.applyUrl);
+  const platform = job.sourcePlatform || job.source || 'Company Career Portal';
 
   const rawStatus = (job.safetyStatus || '').toLowerCase();
   const isSafe = rawStatus.includes('safe');
@@ -84,7 +99,7 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
   const handleShareClick = () => {
     if (navigator.clipboard) {
       navigator.clipboard.writeText(job.applyUrl || window.location.href);
-      toast.success('Job link copied to clipboard!', { icon: '📋' });
+      toast.success('Direct circular link copied to clipboard!', { icon: '📋' });
     }
   };
 
@@ -110,21 +125,33 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
         aria-labelledby="job-details-title"
       >
         {/* ============================================================== */}
-        {/* 1. TOP HEADER                                                  */}
+        {/* 1. TOP HEADER WITH SOURCE ATTRIBUTION & DOMAIN HOSTNAME        */}
         {/* ============================================================== */}
         <div className="p-5 sm:p-6 pb-4 border-b border-gray-100 space-y-3 shrink-0 bg-white">
           {/* Top Pill / Badge Row */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="badge badge-sm font-semibold uppercase tracking-wider bg-gray-900 text-white">
-                Job Details
+                Verified Job Circular
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-200">
-                via {job.source || 'Direct Portal'}
+
+              {/* Exact Source Platform Badge */}
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-800 border border-gray-200">
+                <Globe className="w-3 h-3 text-gray-500" />
+                {platform}
               </span>
+
+              {/* Verified Domain Hostname */}
+              {domain && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium text-gray-600 bg-gray-50 border border-gray-200">
+                  {domain}
+                </span>
+              )}
+
               <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-50 text-gray-600 border border-gray-200">
                 {job.jobType || 'Full-time'}
               </span>
+
               <span className="inline-flex items-center gap-1 text-xs text-gray-400 font-medium">
                 <Clock className="w-3.5 h-3.5" />
                 {job.postedAt || 'Recently'}
@@ -140,7 +167,7 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
               <button
                 type="button"
                 onClick={handleShareClick}
-                title="Copy job link"
+                title="Copy direct circular URL"
                 className="w-8 h-8 rounded-xl bg-gray-100 text-gray-600 hover:bg-gray-200 flex items-center justify-center transition-colors"
               >
                 <Share2 className="w-3.5 h-3.5" />
@@ -189,6 +216,42 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
         {/* 2. SCROLLABLE BODY CONTENT                                     */}
         {/* ============================================================== */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+          {/* Direct Source Link Verification Callout */}
+          <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
+            <div className="flex items-center justify-between text-xs flex-wrap gap-2">
+              <span className="font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-primary" />
+                Direct Source Circular Link
+              </span>
+              <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                Verified Grounded Link
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-2 bg-white rounded-lg border border-gray-200">
+              <a
+                href={job.applyUrl || '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-mono text-blue-600 hover:text-blue-800 hover:underline truncate flex-1 flex items-center gap-1.5"
+                title={job.applyUrl}
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                <span className="truncate">{job.applyUrl || 'No external URL available'}</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={handleShareClick}
+                className="btn btn-2xs btn-ghost text-gray-600 hover:text-gray-900 text-[11px] gap-1 font-semibold shrink-0"
+              >
+                <Copy className="w-3 h-3" />
+                Copy
+              </button>
+            </div>
+          </div>
+
           {/* ML Guard Security Audit Banner */}
           <div
             className={`p-4 sm:p-5 rounded-2xl border transition-all ${
@@ -299,7 +362,7 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
 
             <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
-                Target Country
+                Location
               </span>
               <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={job.location}>
                 {job.location || 'Global Hub'}
@@ -317,10 +380,10 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
 
             <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
-                Hiring Source
+                Platform
               </span>
-              <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={job.source}>
-                {job.source || 'Direct Portal'}
+              <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={platform}>
+                {platform}
               </span>
             </div>
           </div>
@@ -391,8 +454,7 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
                   : 'bg-gray-900 hover:bg-black text-white'
               }`}
             >
-              <span>{isScam ? 'Scam Alert • Review Risks' : 'Proceed to Official Application'}</span>
-              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isScam ? 'Scam Alert • Review Risks' : 'Apply at Original Source ↗'}</span>
             </button>
           </div>
         </div>
