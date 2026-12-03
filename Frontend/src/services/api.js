@@ -154,12 +154,12 @@ export const serializeCVForBackend = (cv, uploadedFile = null) => {
 export const formatCvForBackend = serializeCVForBackend;
 
 /**
- * Executes the LangGraph 3-node prediction workflow on FastAPI.
+ * Executes Zero-API Custom ML Career Path Prediction on FastAPI (`career_model.joblib`).
  * Falls back seamlessly to dynamic client-side all-department prediction if the backend is booting or offline.
  * @param {Object} cv - CVProfile object
  * @param {Object} filters - JobFilters object
  * @param {Object} [uploadedFile] - Optional uploaded file record with rawText
- * @returns {Promise<Object>} CareerPredictResponse ({ detectedDiscipline, academicEligibilityNote, candidateSummary, marketInsight, paths })
+ * @returns {Promise<Object>} CareerPredictResponse ({ detectedDiscipline, academicEligibilityNote, candidateSummary, marketInsight, modelSource, paths })
  */
 export const predictCareerPaths = async (cv, filters, uploadedFile = null) => {
   try {
@@ -170,8 +170,10 @@ export const predictCareerPaths = async (cv, filters, uploadedFile = null) => {
     });
 
     if (response.data && response.data.paths && response.data.paths.length > 0) {
-      // Ensure strict highest-to-lowest sorting by matchScore
-      const sorted = [...response.data.paths].sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
+      // Ensure strict highest-to-lowest sorting by matchScore and Top-3 cap
+      const sorted = [...response.data.paths]
+        .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
+        .slice(0, 3);
       sorted.forEach((p, idx) => {
         p.rank = idx + 1;
         p.id = p.id || `api-path-${idx + 1}`;

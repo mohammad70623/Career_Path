@@ -124,7 +124,7 @@ export const Sidebar = () => {
               <span className="relative inline-flex rounded-full h-2 w-2 bg-accent"></span>
             </span>
             <span className="text-[10px] font-bold uppercase tracking-wider text-accent">
-              Active Pipeline
+              Live Matches
             </span>
           </div>
           <p className="text-xs font-semibold text-primary truncate">

@@ -170,21 +170,22 @@ export const LiveJobsPage = () => {
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                Custom ML Guard Active (fake_job_models.joblib)
+                Scam Protection Active
               </span>
               <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200 font-mono">
-                98.5% Accuracy Ensemble
+                Verified Job Feed
               </span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">
-              Verified Job Radar & ML Scam Shield
+              Verified Job Board
             </h1>
 
             <p className="text-sm text-gray-600 max-w-3xl leading-relaxed">
-              Curated openings matching your CV as <strong className="text-gray-900">{cvData.targetRole || 'Software Specialist'}</strong> in{' '}
-              <strong className="text-gray-900">{jobFilters.city}, {jobFilters.country}</strong>. Every listing is audited against advance-fee scams, phantom employers, and shadow channels by our custom trained LR+XGBoost model.
-            </p>
+  Job openings matched to your profile as a{' '}
+  <strong className="text-gray-900">{cvData.targetRole || 'Software Specialist'}</strong> in{' '}
+  <strong className="text-gray-900">{jobFilters.city}, {jobFilters.country}</strong>. Every listing is screened for fake employers, upfront fee scams, and suspicious links before appearing here.
+</p>
           </div>
 
           {/* Action Button */}
@@ -195,7 +196,7 @@ export const LiveJobsPage = () => {
               className="btn btn-sm bg-gray-900 hover:bg-black text-white rounded-xl px-4 h-10 font-semibold gap-2 shadow-xs transition-all disabled:opacity-60"
             >
               <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin text-emerald-400' : ''}`} />
-              <span>Fetch Live Verified Jobs</span>
+              <span>Refresh Jobs</span>
             </button>
           </div>
         </div>

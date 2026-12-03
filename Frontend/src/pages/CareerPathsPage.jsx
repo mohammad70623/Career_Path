@@ -49,14 +49,16 @@ export const CareerPathsPage = () => {
   // Trigger live all-department career prediction
   const handleGeneratePaths = async () => {
     setIsGenerating(true);
-    const toastId = toast.loading('Synthesizing universal all-department trajectory & Tavily live market data...', { id: 'career-pred' });
+    const toastId = toast.loading('Finding the best career paths for you...', { id: 'career-pred' });
 
     try {
       const response = await predictCareerPaths(cvData, jobFilters, uploadedFile);
 
       if (response && response.paths && response.paths.length > 0) {
-        // Enforce strict highest-to-lowest sorting by matchScore
-        const sortedPaths = [...response.paths].sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
+        // Enforce strict highest-to-lowest sorting by matchScore (Top 3 ML predictions)
+        const sortedPaths = [...response.paths]
+          .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
+          .slice(0, 3);
         sortedPaths.forEach((p, idx) => {
           p.rank = idx + 1;
           p.id = p.id || `path-${idx + 1}`;
@@ -208,10 +210,10 @@ export const CareerPathsPage = () => {
             </span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-primary">
-            Algorithmic Career Path Recommendations
+            Best Career Fits for Your Profile
           </h1>
           <p className="text-sm text-base-content/65 mt-0.5">
-            100% dynamic, all-department trajectory discovery strictly ranked by match score from your verified CV credentials.
+            Explore career paths across all fields, ranked by how well they fit your CV.
           </p>
         </div>
 
@@ -229,7 +231,7 @@ export const CareerPathsPage = () => {
             ) : (
               <>
                 <Sparkles className="w-3.5 h-3.5 text-secondary" />
-                <span>Generate AI Career Paths</span>
+                <span>Run ML Career Prediction</span>
               </>
             )}
           </button>
@@ -267,9 +269,9 @@ export const CareerPathsPage = () => {
           </div>
 
           <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-accent/10 text-accent border border-accent/20">
-              <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>
-              <span>Tavily Market Intelligence Active</span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span>Custom ML Model Active • Zero-API Inference</span>
             </span>
           </div>
         </div>
@@ -350,9 +352,9 @@ export const CareerPathsPage = () => {
         <div className="card bg-base-100 border border-base-300 rounded-2xl p-12 text-center shadow-sm space-y-4">
           <Loader2 className="w-10 h-10 animate-spin text-accent mx-auto" />
           <div>
-            <h3 className="text-base font-bold text-primary">Synthesizing All-Department Trajectories...</h3>
+            <h3 className="text-base font-bold text-primary">Running Custom ML Career Inference...</h3>
             <p className="text-xs text-base-content/60 mt-1 max-w-md mx-auto">
-              Evaluating your degree, CGPA, academic distinctions, verified skills, and Tavily market demand in{' '}
+              Evaluating your degree, CGPA, verified skills, and CV experience locally across 60 career classes for{' '}
               <strong>{jobFilters.city}, {jobFilters.country}</strong>.
             </p>
           </div>

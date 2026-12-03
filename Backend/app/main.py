@@ -31,14 +31,14 @@ from app.services.cv_parser import (
     enhance_cv_section
 )
 from app.services.cv_analyzer import analyze_cv_profile
-from app.services.career_graph import predict_career_paths
+from app.services.career_recommender import predict_career_paths
 from app.services.fraud_detector import evaluate_job_fraud
 from app.services.job_search_service import fetch_and_verify_live_jobs
 from app.services.roadmap_service import generate_role_roadmap
 
 app = FastAPI(
     title="NextJob AI Career Engine",
-    description="Enterprise FastAPI backend with LangChain CV Parser and LangGraph Career Path Predictor",
+    description="Enterprise FastAPI backend with Custom ML Career Path Predictor, ML Fraud Guard, and CV Intelligence",
     version="1.0.0"
 )
 
@@ -137,10 +137,11 @@ async def enhance_cv_endpoint(req: CVEnhanceRequest):
         )
 
 @app.post("/api/career/predict", response_model=CareerPredictResponse)
+@app.post("/api/career-paths", response_model=CareerPredictResponse)
 async def predict_career_endpoint(req: CareerPredictRequest):
     """
-    Executes the 3-node LangGraph workflow combining candidate profile analysis,
-    Tavily regional market intelligence, and structured path generation.
+    Zero-API Custom ML Career Path Predictor (TF-IDF + Logistic Regression).
+    Executes 100% offline using Backend/saved_models/career_model.joblib with zero external API calls.
     """
     try:
         response = await predict_career_paths(req.cv, req.filters)
@@ -148,7 +149,7 @@ async def predict_career_endpoint(req: CareerPredictRequest):
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error running career prediction graph: {str(e)}"
+            detail=f"Error running custom career ML predictor: {str(e)}"
         )
 
 @app.post("/api/cv/analyze", response_model=CVAnalyzeResponse)

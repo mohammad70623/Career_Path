@@ -277,10 +277,10 @@ export const DashboardPage = () => {
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent/10 text-accent">
                 <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>
-                Custom ML Guard Active (fake_job_models.joblib)
+                Scam Protection Active
               </span>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-mono text-base-content/70 bg-base-200 border border-base-300">
-                98.5% Accuracy Ensemble
+                Verified Job Feed
               </span>
             </div>
 
@@ -293,7 +293,7 @@ export const DashboardPage = () => {
               <span className="font-semibold text-base-content">
                 {jobFilters.city}, {jobFilters.country}
               </span>{' '}
-              in <span className="font-semibold text-base-content">{jobFilters.industry}</span>. All metrics update dynamically to your exact CV profile.
+              in <span className="font-semibold text-base-content">{jobFilters.industry}</span>. Personalized job insights tailored to your CV and skills.
             </p>
           </div>
 
@@ -381,7 +381,7 @@ export const DashboardPage = () => {
               className="text-xs text-base-content/65 leading-relaxed line-clamp-2"
               title={`${cvAnalysis?.sector || jobFilters.industry} • Audited against ATS parsing & executive recruiter rubrics`}
             >
-              {cvAnalysis?.sector ? `${cvAnalysis.sector} • ` : ''}Audited against ATS parsing & recruiter rubrics
+              {cvAnalysis?.sector ? `${cvAnalysis.sector} • ` : ''}Checked for recruiter readability & keyword match
             </p>
           </div>
         </div>
@@ -414,7 +414,7 @@ export const DashboardPage = () => {
                 <span className="text-sm font-medium text-slate-500">Openings</span>
               </div>
               <span className="badge badge-sm bg-primary/10 text-primary font-semibold px-2 py-0.5 border border-primary/20 shrink-0">
-                {isSyncingJobs ? 'Scanning Radar...' : 'Active Now'}
+                {isSyncingJobs ? 'Searching jobs...' : 'Active Now'}
               </span>
             </div>
           </div>
@@ -463,7 +463,7 @@ export const DashboardPage = () => {
               className="text-xs text-base-content/65 leading-relaxed line-clamp-2"
               title="Flagged by Custom ML Guard Model"
             >
-              Flagged by Custom ML Guard Model
+              Blocked before reaching your feed
             </p>
           </div>
         </div>
@@ -631,8 +631,8 @@ export const DashboardPage = () => {
           </div>
 
           <div className="pt-3 border-t border-base-300/80 flex items-center justify-between text-xs text-base-content/60">
-            <span>Model: {mlModelInfo?.modelName || 'Custom ML Guard'}</span>
-            <span className="font-semibold text-primary">Live sync for {jobFilters.country}</span>
+            
+            <span className="font-semibold text-primary">Updated today {jobFilters.country}</span>
           </div>
         </div>
 
@@ -721,7 +721,7 @@ export const DashboardPage = () => {
               </h3>
             </div>
             <p className="text-xs text-base-content/60 mt-0.5">
-              Live listings and manual audits evaluated for your exact CV by our custom ML model
+              Recent job listings checked for authenticity and matched to your profile.
             </p>
           </div>
 

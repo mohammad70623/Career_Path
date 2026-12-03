@@ -335,8 +335,9 @@ class CareerPredictResponse(BaseModel):
     detectedDiscipline: str = Field(default="Cross-Disciplinary & Applied Sciences", description="Primary academic and professional discipline detected from the CV")
     academicEligibilityNote: str = Field(default="", description="Academic standing assessment based on candidate CGPA, honors, or thesis credentials")
     candidateSummary: str = Field(default="", description="Holistic assessment of candidate profile and market competitiveness")
-    marketInsight: str = Field(default="", description="Real-time regional job market outlook based on search intelligence")
-    paths: List[CareerPathItem] = Field(default_factory=list, description="Ranked list of 6 to 8 diverse career path trajectories sorted highest to lowest")
+    marketInsight: str = Field(default="", description="Regional hiring outlook and benchmark compensation summary")
+    modelSource: str = Field(default="Custom ML Engine (career_model.joblib • Zero-API)", description="Inference engine identifier")
+    paths: List[CareerPathItem] = Field(default_factory=list, description="Ranked list of Top 3 predicted career path trajectories sorted highest to lowest")
 
 class CVEnhanceRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")

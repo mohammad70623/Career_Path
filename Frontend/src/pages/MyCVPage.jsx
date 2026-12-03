@@ -729,7 +729,7 @@ export const MyCVPage = () => {
             </span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-primary">
-            Professional Dual CV Studio
+            Resume Builder
           </h1>
           <p className="text-sm text-base-content/65 mt-0.5">
             Preserve your exact uploaded document untouched, or build an executive resume with multi-entry work experience, key projects, and multi-level education.
@@ -819,7 +819,7 @@ export const MyCVPage = () => {
 
               <div className="hidden sm:flex items-center gap-1.5 text-xs text-base-content/60 font-medium">
                 <span className="w-2 h-2 rounded-full bg-accent"></span>
-                <span>FastAPI + OpenAI Synced</span>
+                
               </div>
             </div>
 
