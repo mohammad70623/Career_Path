@@ -18,8 +18,9 @@ import {
 /**
  * Returns distinct styling and icon based on learning resource platform
  */
-const getPlatformBadge = (platform = '') => {
+const getPlatformBadge = (platform = '', url = '') => {
   const p = platform.toLowerCase();
+  const u = (url || '').toLowerCase();
   if (p.includes('youtube') || p.includes('video')) {
     return {
       badgeClass: 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100',
@@ -30,7 +31,7 @@ const getPlatformBadge = (platform = '') => {
   if (p.includes('coursera') || p.includes('course') || p.includes('class')) {
     return {
       badgeClass: 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100',
-      label: 'Coursera',
+      label: u.includes('coursera') ? 'Coursera' : 'Free Course',
       icon: BookOpen
     };
   }
@@ -105,11 +106,15 @@ export const MilestoneTimelineCard = ({
         {/* Header & Interactive Checkbox */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="space-y-1 flex-1">
-            <h3 className="text-lg font-bold tracking-tight text-gray-900 flex items-center gap-2">
+            <h3 className="text-lg font-bold tracking-tight text-gray-900 flex items-center gap-2 flex-wrap">
               <span>{milestone.title}</span>
-              {isCompleted && (
-                <span className="badge badge-xs bg-emerald-100 text-emerald-800 border-none font-semibold">
-                  Verified
+              {milestone.masteredSkill && (
+                <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                  isCompleted
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : 'bg-gray-100 text-gray-700 border-gray-200'
+                }`}>
+                  {isCompleted ? `✓ Synced to CV: ${milestone.masteredSkill}` : `CV Skill Unlock: ${milestone.masteredSkill}`}
                 </span>
               )}
             </h3>
@@ -206,7 +211,7 @@ export const MilestoneTimelineCard = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {milestone.resources.map((res, rIdx) => {
-                const { badgeClass, label, icon: PlatformIcon } = getPlatformBadge(res.platform);
+                const { badgeClass, label, icon: PlatformIcon } = getPlatformBadge(res.platform, res.url);
 
                 return (
                   <a

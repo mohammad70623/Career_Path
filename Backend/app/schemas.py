@@ -1,4 +1,4 @@
-from typing import List, Optional, Any, Union
+from typing import Dict, List, Optional, Any, Union
 from pydantic import BaseModel, Field, model_validator, ConfigDict
 
 class ExperienceItem(BaseModel):
@@ -308,6 +308,7 @@ class JobFilters(BaseModel):
     jobType: str = Field(default="All", description="Work mode: All, Remote, On-site, Hybrid")
     employment: str = Field(default="All", description="Employment type: All, Full-time, Part-time, Contract, Internship")
     experience: str = Field(default="All", description="Seniority level: All, Entry, Mid, Senior, Lead / Principal")
+    seniority: str = Field(default="", description="Optional seniority filter alias")
     industry: str = Field(default="All", description="Target industry sector")
     salary: str = Field(default="Any Salary", description="Desired salary range")
     workAuth: str = Field(default="Any", description="Work authorization or visa requirement")
@@ -322,7 +323,7 @@ class CareerPathItem(BaseModel):
     rank: int = Field(default=1, description="Sequential rank (1 to N) strictly ordered by matchScore descending")
     title: str = Field(default="", description="Recommended career trajectory or target job title")
     trackCategory: str = Field(default="Core Domain Role", description="Career track category: 'Core Domain Role', 'Academic & Research Track', 'AI / Data & Specialization', 'Adjacent & Interdisciplinary', 'Management & Strategy'")
-    matchScore: int = Field(default=85, description="Match percentage score between 0 and 100")
+    matchScore: Union[float, int] = Field(default=85.0, description="Exact ML probability percentage (0-100) from predict_proba")
     salaryRange: str = Field(default="", description="Realistic market salary range in target country/region")
     demandLevel: str = Field(default="High Demand", description="Market hiring demand level, e.g. High Demand, Rapid Growth, Steady")
     reasoning: str = Field(default="", description="Explanation citing degree, CGPA/grades, skills, projects, or experience from CV")
@@ -544,6 +545,7 @@ class RoadmapMilestone(BaseModel):
     id: str = Field(default="", description="Milestone ID, e.g. sprint-1")
     weekRange: str = Field(default="Week 01–02", description="Week span, e.g. 'Week 01–02'")
     title: str = Field(default="", description="Milestone sprint title")
+    masteredSkill: str = Field(default="", description="Primary CV-ready skill unlocked upon completing this milestone")
     hoursPerWeek: str = Field(default="10–12 hrs/week", description="Weekly time commitment")
     focusSummary: str = Field(default="", description="Core focus and pedagogical objective")
     topics: List[str] = Field(default_factory=list, description="List of key technical topics and competencies")
@@ -556,6 +558,10 @@ class SkillGapItem(BaseModel):
     category: str = Field(default="Core Competency", description="Competency category")
     priority: str = Field(default="Critical", description="'Critical', 'High', or 'Emerging'")
     reason: str = Field(default="", description="Pedagogical and market justification")
+    demandFrequency: int = Field(default=75, description="Percentage of active live job postings requiring this skill (0-100)")
+    marketDemandLabel: str = Field(default="High Hiring Impact", description="Market urgency badge e.g. 'High Hiring Impact'")
+    recruiterScenario: str = Field(default="", description="1 crisp real-world engineering scenario explaining why recruiters ask for it")
+    livePostCompanies: List[str] = Field(default_factory=list, description="Sample companies in live circulars requesting this skill")
 
 class RoadmapGenerateRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -566,11 +572,15 @@ class RoadmapGenerateRequest(BaseModel):
     missing_skills: List[str] = Field(default_factory=list, description="Skills candidate needs to acquire")
     reasoning: str = Field(default="", description="Contextual career recommendation rationale")
     filters: Optional[JobFilters] = Field(default=None, description="Candidate location & industry filters")
+    live_jobs: List[Dict[str, Any]] = Field(default_factory=list, description="Optional live verified job postings from session for real-world skill grounding")
 
 class RoadmapGenerateResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
     targetRole: str = Field(default="", description="Target job title")
     trackCategory: str = Field(default="Core Domain Role", description="Career track category")
+    detectedSeniority: str = Field(default="Entry / Junior (0–2 yrs)", description="Detected candidate seniority stage")
+    liveJobsAnalyzedCount: int = Field(default=0, description="Number of verified live job postings cross-referenced")
+    groundingSource: str = Field(default="Live Verified Job Circulars & Seniority Engine", description="Grounding source descriptor")
     readinessPercentage: int = Field(default=75, description="Initial readiness percentage (0-100)")
     estimatedTotalWeeks: int = Field(default=8, description="Estimated total roadmap duration in weeks")
     marketTrendSummary: str = Field(default="", description="Summary of current hiring market trends & demand")

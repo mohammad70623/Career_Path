@@ -502,12 +502,14 @@ export const CareerProvider = ({ children }) => {
   };
 
   // Sync learned skill directly into CV skills with user feedback toast
-  const syncSkillToCV = (skillName) => {
+  const syncSkillToCV = (skillName, options = {}) => {
     if (!skillName || typeof skillName !== 'string') return false;
     const trimmed = skillName.trim();
     if (!trimmed) return false;
 
+    const { preserveRoadmap = false, customToast = null } = options;
     let alreadyExists = false;
+
     setCvData((prev) => {
       const currentSkills = typeof prev.skills === 'string'
         ? prev.skills.split(',').map((s) => s.trim()).filter(Boolean)
@@ -521,18 +523,27 @@ export const CareerProvider = ({ children }) => {
       }
 
       const updatedSkills = [...currentSkills, trimmed].join(', ');
-      return {
+      const nextCv = {
         ...prev,
         skills: updatedSkills
       };
+      if (preserveRoadmap) {
+        setCvHash(computeCvFingerprint(nextCv, uploadedFile));
+        setCvAnalysis(null);
+      }
+      return nextCv;
     });
 
     if (alreadyExists) {
-      toast(`"${trimmed}" is already present in your CV skills.`, { icon: 'ℹ️' });
+      if (!preserveRoadmap) {
+        toast(`"${trimmed}" is already present in your CV skills.`, { icon: 'ℹ️' });
+      }
       return false;
     } else {
-      toast.success(`✨ Added "${trimmed}" to your CV skills!`, { icon: '🚀' });
-      invalidateCvCaches();
+      toast.success(customToast || `Added ${trimmed} to your Verified CV Profile`, { icon: '🚀' });
+      if (!preserveRoadmap) {
+        invalidateCvCaches();
+      }
       return true;
     }
   };

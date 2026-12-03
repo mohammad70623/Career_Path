@@ -200,52 +200,184 @@ ROLE_CORE_SKILLS: Dict[str, List[str]] = {
     "University Lecturer": ["Teaching", "Curriculum", "Research", "Grant Writing", "Academic Publication"],
 }
 
-# Monthly compensation baseline bands (min_usd, max_usd) calibrated globally & scaled by region/seniority
-ROLE_SALARY_USD_MONTHLY: Dict[str, Tuple[int, int]] = {
-    "AI Engineer": (2800, 6200),
-    "Machine Learning Engineer": (2800, 6500),
-    "Generative AI Engineer": (3000, 6800),
-    "NLP Engineer": (2800, 6000),
-    "Computer Vision Engineer": (2700, 5800),
-    "Prompt Engineer": (2200, 5000),
-    "Data Scientist": (2500, 5600),
-    "Data Engineer": (2400, 5400),
-    "Data Analyst": (1600, 3800),
-    "Business Intelligence Analyst": (1800, 4200),
-    "Software Engineer": (2200, 5200),
-    "Backend Developer": (2200, 5000),
-    "Full Stack Developer": (2200, 5200),
-    "Frontend Developer": (1900, 4500),
-    "Mobile App Developer": (2000, 4800),
-    "Cloud Engineer": (2600, 5800),
-    "DevOps Engineer": (2600, 5800),
-    "Cyber Security Analyst": (2400, 5400),
-    "Blockchain Developer": (2600, 6000),
-    "Embedded Systems Engineer": (2100, 4800),
-    "Game Developer": (1900, 4400),
-    "Software Quality Assurance Engineer": (1500, 3600),
-    "Product Manager": (2500, 5800),
-    "Product Designer": (2000, 4600),
-    "UI UX Designer": (1700, 4000),
-    "Graphic Designer": (1100, 2600),
-    "Investment Banking Analyst": (2800, 6500),
-    "FinTech Specialist": (2400, 5200),
-    "Financial Analyst": (1700, 4000),
-    "Risk and Compliance Analyst": (1800, 4200),
-    "Accountant": (1300, 3200),
-    "Bank Probationary Officer": (1100, 2400),
-    "Management Consultant": (2500, 5800),
-    "Business Analyst": (1700, 4000),
-    "University Lecturer": (1400, 3400),
-    "Research Analyst": (1500, 3500),
-    "Clinical Research Associate": (1800, 4200),
-    "Corporate Lawyer": (2200, 5500),
-    "Pharmacist": (1500, 3600),
-    "Biomedical Engineer": (1900, 4400),
-    "Electrical Engineer": (1700, 4000),
-    "Mechanical Engineer": (1700, 4000),
-    "Civil Engineer": (1600, 3800),
-    "Microbiologist": (1400, 3200),
+# Realistic, grounded regional salary lookup tables by country -> sector_tier -> seniority ('entry' | 'mid' | 'senior')
+REGIONAL_SALARY_TABLE: Dict[str, Dict[str, Dict[str, str]]] = {
+    "bangladesh": {
+        "tech": {
+            "entry": "BDT 40,000 – 75,000 / mo",
+            "mid": "BDT 80,000 – 150,000 / mo",
+            "senior": "BDT 150,000 – 260,000 / mo",
+        },
+        "academic": {
+            "entry": "BDT 40,000 – 65,000 / mo",
+            "mid": "BDT 70,000 – 120,000 / mo",
+            "senior": "BDT 120,000 – 200,000 / mo",
+        },
+        "finance_eng": {
+            "entry": "BDT 30,000 – 55,000 / mo",
+            "mid": "BDT 80,000 – 150,000 / mo",
+            "senior": "BDT 150,000 – 260,000 / mo",
+        },
+        "business": {
+            "entry": "BDT 30,000 – 55,000 / mo",
+            "mid": "BDT 65,000 – 120,000 / mo",
+            "senior": "BDT 130,000 – 220,000 / mo",
+        },
+    },
+    "usa": {
+        "tech": {
+            "entry": "$85,000 – $125,000 / yr",
+            "mid": "$125,000 – $165,000 / yr",
+            "senior": "$165,000 – $220,000 / yr",
+        },
+        "finance_eng": {
+            "entry": "$75,000 – $105,000 / yr",
+            "mid": "$115,000 – $155,000 / yr",
+            "senior": "$155,000 – $210,000 / yr",
+        },
+        "academic": {
+            "entry": "$60,000 – $85,000 / yr",
+            "mid": "$85,000 – $120,000 / yr",
+            "senior": "$120,000 – $165,000 / yr",
+        },
+        "business": {
+            "entry": "$55,000 – $80,000 / yr",
+            "mid": "$85,000 – $120,000 / yr",
+            "senior": "$120,000 – $165,000 / yr",
+        },
+    },
+    "uk": {
+        "tech": {
+            "entry": "£38,000 – £55,000 / yr",
+            "mid": "£55,000 – £80,000 / yr",
+            "senior": "£80,000 – £115,000 / yr",
+        },
+        "finance_eng": {
+            "entry": "£35,000 – £52,000 / yr",
+            "mid": "£50,000 – £75,000 / yr",
+            "senior": "£75,000 – £108,000 / yr",
+        },
+        "academic": {
+            "entry": "£34,000 – £46,000 / yr",
+            "mid": "£45,000 – £65,000 / yr",
+            "senior": "£62,000 – £90,000 / yr",
+        },
+        "business": {
+            "entry": "£28,000 – £42,000 / yr",
+            "mid": "£40,000 – £60,000 / yr",
+            "senior": "£60,000 – £85,000 / yr",
+        },
+    },
+    "europe": {
+        "tech": {
+            "entry": "€45,000 – €65,000 / yr",
+            "mid": "€65,000 – €90,000 / yr",
+            "senior": "€90,000 – €125,000 / yr",
+        },
+        "finance_eng": {
+            "entry": "€42,000 – €60,000 / yr",
+            "mid": "€60,000 – €85,000 / yr",
+            "senior": "€85,000 – €115,000 / yr",
+        },
+        "academic": {
+            "entry": "€40,000 – €55,000 / yr",
+            "mid": "€52,000 – €72,000 / yr",
+            "senior": "€72,000 – €98,000 / yr",
+        },
+        "business": {
+            "entry": "€36,000 – €50,000 / yr",
+            "mid": "€48,000 – €70,000 / yr",
+            "senior": "€70,000 – €95,000 / yr",
+        },
+    },
+    "uae": {
+        "tech": {
+            "entry": "AED 8,000 – 15,000 / mo",
+            "mid": "AED 16,000 – 26,000 / mo",
+            "senior": "AED 26,000 – 42,000 / mo",
+        },
+        "finance_eng": {
+            "entry": "AED 8,000 – 14,000 / mo",
+            "mid": "AED 14,000 – 24,000 / mo",
+            "senior": "AED 24,000 – 38,000 / mo",
+        },
+        "academic": {
+            "entry": "AED 8,000 – 14,000 / mo",
+            "mid": "AED 14,000 – 22,000 / mo",
+            "senior": "AED 22,000 – 35,000 / mo",
+        },
+        "business": {
+            "entry": "AED 6,500 – 12,000 / mo",
+            "mid": "AED 12,000 – 20,000 / mo",
+            "senior": "AED 20,000 – 32,000 / mo",
+        },
+    },
+    "saudi_arabia": {
+        "tech": {
+            "entry": "SAR 8,000 – 14,000 / mo",
+            "mid": "SAR 15,000 – 24,000 / mo",
+            "senior": "SAR 25,000 – 38,000 / mo",
+        },
+        "finance_eng": {
+            "entry": "SAR 8,000 – 13,000 / mo",
+            "mid": "SAR 13,000 – 22,000 / mo",
+            "senior": "SAR 22,000 – 34,000 / mo",
+        },
+        "academic": {
+            "entry": "SAR 8,000 – 13,000 / mo",
+            "mid": "SAR 13,000 – 20,000 / mo",
+            "senior": "SAR 20,000 – 32,000 / mo",
+        },
+        "business": {
+            "entry": "SAR 6,500 – 11,000 / mo",
+            "mid": "SAR 11,000 – 18,000 / mo",
+            "senior": "SAR 18,000 – 28,000 / mo",
+        },
+    },
+    "india": {
+        "tech": {
+            "entry": "₹500,000 – ₹900,000 / yr",
+            "mid": "₹1,000,000 – ₹1,800,000 / yr",
+            "senior": "₹2,000,000 – ₹3,500,000 / yr",
+        },
+        "finance_eng": {
+            "entry": "₹400,000 – ₹750,000 / yr",
+            "mid": "₹800,000 – ₹1,500,000 / yr",
+            "senior": "₹1,600,000 – ₹2,800,000 / yr",
+        },
+        "academic": {
+            "entry": "₹400,000 – ₹650,000 / yr",
+            "mid": "₹700,000 – ₹1,200,000 / yr",
+            "senior": "₹1,300,000 – ₹2,200,000 / yr",
+        },
+        "business": {
+            "entry": "₹350,000 – ₹650,000 / yr",
+            "mid": "₹650,000 – ₹1,300,000 / yr",
+            "senior": "₹1,400,000 – ₹2,400,000 / yr",
+        },
+    },
+    "global": {
+        "tech": {
+            "entry": "$65,000 – $95,000 / yr",
+            "mid": "$95,000 – $135,000 / yr",
+            "senior": "$135,000 – $185,000 / yr",
+        },
+        "finance_eng": {
+            "entry": "$55,000 – $85,000 / yr",
+            "mid": "$85,000 – $125,000 / yr",
+            "senior": "$125,000 – $175,000 / yr",
+        },
+        "academic": {
+            "entry": "$45,000 – $70,000 / yr",
+            "mid": "$70,000 – $100,000 / yr",
+            "senior": "$100,000 – $140,000 / yr",
+        },
+        "business": {
+            "entry": "$45,000 – $70,000 / yr",
+            "mid": "$70,000 – $105,000 / yr",
+            "senior": "$105,000 – $150,000 / yr",
+        },
+    },
 }
 
 
@@ -317,51 +449,112 @@ def _assign_track_category(role: str, family: str, rank_idx: int) -> str:
     return "Adjacent & Interdisciplinary"
 
 
-def _compute_regional_salary(role: str, filters: JobFilters) -> str:
+def _detect_candidate_seniority(cv: CVProfile, filters: JobFilters) -> Tuple[str, str]:
     """
-    Computes deterministic, realistic compensation ranges based on role, country, and seniority filter.
+    Determines candidate seniority tier ('entry' | 'mid' | 'senior') from explicit filter
+    overrides first, then automatically from CVProfile experience years, date spans, and titles.
     """
-    base_min, base_max = ROLE_SALARY_USD_MONTHLY.get(role, (1400, 3200))
+    explicit = (getattr(filters, "seniority", "") or filters.experience or "").strip().lower()
+    if explicit and explicit != "all":
+        if "entry" in explicit or "junior" in explicit or "intern" in explicit or "fresh" in explicit:
+            return "entry", "Entry / Junior (0–2 yrs)"
+        if "mid" in explicit:
+            return "mid", "Mid-Level (2–5 yrs)"
+        if "senior" in explicit or "lead" in explicit or "principal" in explicit:
+            return "senior", "Senior / Lead (5+ yrs)"
 
-    # Seniority multiplier
-    exp = (filters.experience or "All").lower()
-    if "entry" in exp:
-        mult = 0.65
-    elif "mid" in exp:
-        mult = 1.0
-    elif "senior" in exp:
-        mult = 1.35
-    elif "lead" in exp or "principal" in exp:
-        mult = 1.65
+    clean = cv.to_clean_text()
+    exp_text = clean.get("experience", "") or ""
+    summary_text = clean.get("summary", "") or ""
+    role_text = clean.get("targetRole", "") or ""
+    combined_exp = f"{role_text}\n{summary_text}\n{exp_text}".lower()
+
+    # Check explicit year mentions (e.g., "3+ years", "6 years of experience", "0-1 years")
+    yr_matches = [int(y) for y in re.findall(r"\b(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b", combined_exp)]
+    if yr_matches:
+        max_yrs = max(yr_matches)
+        if max_yrs >= 5:
+            return "senior", "Senior / Lead (5+ yrs)"
+        if max_yrs >= 2:
+            return "mid", "Mid-Level (2–5 yrs)"
+        return "entry", "Entry / Junior (0–2 yrs)"
+
+    # Infer tenure span from experience section date ranges (e.g. "2021 - Present")
+    if exp_text.strip():
+        exp_years = [int(y) for y in re.findall(r"\b(19\d{2}|20[0-3]\d)\b", exp_text)]
+        if "present" in exp_text.lower() or "current" in exp_text.lower():
+            exp_years.append(2026)
+        if len(exp_years) >= 2:
+            span = max(exp_years) - min(exp_years)
+            if span >= 5:
+                return "senior", "Senior / Lead (5+ yrs)"
+            if span >= 2:
+                return "mid", "Mid-Level (2–5 yrs)"
+            return "entry", "Entry / Junior (0–2 yrs)"
+
+    # Keyword heuristics when no dates/years are present
+    if any(k in combined_exp for k in ["fresh graduate", "fresher", "intern", "student", "entry level", "entry-level", "junior", "trainee"]):
+        return "entry", "Entry / Junior (0–2 yrs)"
+    if not exp_text.strip():
+        return "entry", "Entry / Junior (0–2 yrs)"
+    if any(k in role_text.lower() for k in ["principal", "director", "head of", "vp ", "chief"]):
+        return "senior", "Senior / Lead (5+ yrs)"
+    return "mid", "Mid-Level (2–5 yrs)"
+
+
+def _get_salary_tier(role: str, family: str) -> str:
+    """
+    Maps a predicted role + family to one of the grounded salary table tiers:
+    'tech' | 'academic' | 'finance_eng' | 'business'.
+    """
+    if role in {"University Lecturer", "Research Analyst", "Clinical Research Associate"}:
+        return "academic"
+    if family in {"Data & AI", "Software Development", "Cloud, DevOps & Security"} or role in {
+        "FinTech Specialist",
+        "Product Manager",
+    }:
+        return "tech"
+    if family in {"Core Engineering"} or role in {
+        "Investment Banking Analyst",
+        "Financial Analyst",
+        "Risk and Compliance Analyst",
+        "Corporate Lawyer",
+        "Management Consultant",
+        "Product Designer",
+        "UI UX Designer",
+        "Pharmacist",
+    }:
+        return "finance_eng"
+    return "business"
+
+
+def _compute_regional_salary(role: str, family: str, seniority_tier: str, filters: JobFilters) -> str:
+    """
+    Returns realistic, grounded local-market compensation bands from REGIONAL_SALARY_TABLE.
+    """
+    country_low = (filters.country or "Bangladesh").strip().lower()
+
+    if country_low in {"bangladesh", "bd"}:
+        region_key = "bangladesh"
+    elif country_low in {"usa", "united states", "united states of america", "us", "canada"}:
+        region_key = "usa"
+    elif country_low in {"uk", "united kingdom", "england", "scotland"}:
+        region_key = "uk"
+    elif country_low in {"germany", "france", "netherlands", "spain", "italy", "europe"}:
+        region_key = "europe"
+    elif country_low in {"uae", "united arab emirates", "dubai", "abu dhabi"}:
+        region_key = "uae"
+    elif country_low in {"saudi arabia", "ksa", "riyadh", "jeddah"}:
+        region_key = "saudi_arabia"
+    elif country_low in {"india"}:
+        region_key = "india"
     else:
-        mult = 1.0
+        region_key = "global"
 
-    country = (filters.country or "Bangladesh").strip()
-    country_low = country.lower()
-
-    if country_low == "bangladesh":
-        # Local Bangladesh monthly corporate/tech compensation scale (BDT in thousands)
-        bdt_min = max(35, int(round((base_min * mult * 0.052) / 5) * 5))
-        bdt_max = max(bdt_min + 35, int(round((base_max * mult * 0.062) / 5) * 5))
-        return f"BDT {bdt_min}K – {bdt_max}K / mo"
-    if country_low == "india":
-        inr_min = max(30, int(round((base_min * mult * 0.045) / 5) * 5))
-        inr_max = max(inr_min + 30, int(round((base_max * mult * 0.055) / 5) * 5))
-        return f"₹{inr_min}K – ₹{inr_max}K / mo"
-    if country_low in {"germany", "france"}:
-        eur_min = int(round((base_min * mult * 1.45) / 100) * 100)
-        eur_max = int(round((base_max * mult * 1.65) / 100) * 100)
-        return f"€{eur_min:,} – €{eur_max:,} / mo"
-    if country_low in {"uk", "united kingdom"}:
-        gbp_min = int(round((base_min * mult * 1.35) / 100) * 100)
-        gbp_max = int(round((base_max * mult * 1.55) / 100) * 100)
-        return f"£{gbp_min:,} – £{gbp_max:,} / mo"
-
-    # Global / North America / UAE / Oceania USD scale
-    region_scale = 1.8 if country_low in {"usa", "united states", "canada", "australia"} else 1.15
-    usd_min = int(round((base_min * mult * region_scale) / 100) * 100)
-    usd_max = int(round((base_max * mult * region_scale) / 100) * 100)
-    return f"${usd_min:,} – ${usd_max:,} / mo"
+    sector_tier = _get_salary_tier(role, family)
+    table_for_region = REGIONAL_SALARY_TABLE.get(region_key, REGIONAL_SALARY_TABLE["global"])
+    tier_bands = table_for_region.get(sector_tier, table_for_region["business"])
+    return tier_bands.get(seniority_tier, tier_bands["mid"])
 
 
 def _compute_demand_level(prob: float, family: str, track_cat: str) -> str:
@@ -571,7 +764,7 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
 
     # Strictly return ONLY the Top 3 predicted career paths
     top_candidates = scored_candidates[:3]
-    max_eff = max((c["effective_prob"] for c in top_candidates), default=1.0)
+    seniority_tier, seniority_label = _detect_candidate_seniority(cv, filters)
 
     has_high_cgpa, academic_note = detect_academic_standing(cv)
     edu_items = cv.get_education_items()
@@ -585,7 +778,6 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
     grade_label = primary_edu.grade if primary_edu and primary_edu.grade else ""
 
     clean = cv.to_clean_text()
-    target_role_text = clean.get("targetRole") or top_candidates[0]["role"]
     location_str = f"{filters.city}, {filters.country}".strip(", ") or "Global"
 
     paths: List[CareerPathItem] = []
@@ -593,24 +785,17 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
         role = cand["role"]
         family = cand["family"]
         prob = cand["prob"]
-        eff = cand["effective_prob"]
-        overlap = cand["overlap_ratio"]
 
-        # Calibrate human-readable Match Score (%) directly from ML relative probability + skill overlap
-        rel = min(1.0, eff / max(max_eff, 1e-6))
-        # Smooth curve: rank 1 sits ~86-96%, decaying cleanly into the 68-88% range across top 7
-        raw_match = 64.0 + (26.0 * (rel ** 0.45)) + (7.0 * overlap) + min(3.0, math.log1p(prob * 15) * 1.2)
-        if paths and raw_match >= paths[-1].matchScore:
-            raw_match = paths[-1].matchScore - 2
-        match_score = int(max(58, min(97, round(raw_match))))
+        # Exact matchScore synced directly to career_model.joblib's predict_proba output
+        prob_pct = round(prob * 100, 1)
+        match_score = prob_pct
 
         track_cat = _assign_track_category(role, family, rank_idx)
-        salary_range = _compute_regional_salary(role, filters)
+        salary_range = _compute_regional_salary(role, family, seniority_tier, filters)
         demand_level = _compute_demand_level(prob, family, track_cat)
 
         top_matched_str = ", ".join(cand["matched"][:3]) if cand["matched"] else "core CV competencies"
         top_missing_str = ", ".join(cand["missing"][:2]) if cand["missing"] else "domain leadership"
-        prob_pct = round(prob * 100, 1)
 
         reasoning = (
             f"Custom ML model ({MODEL_FILENAME}) assigns {prob_pct}% class probability within the '{family}' "
@@ -647,13 +832,12 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
     candidate_summary = (
         f"Offline TF-IDF + Logistic Regression inference ({MODEL_FILENAME}, {n_classes} career classes) "
         f"evaluated {len(cleaned_full.split())} CV tokens across skills, degrees, and experience. "
-        f"Top-ranked trajectory is {top_role} ({paths[0].matchScore}% calibrated fit), backed by {degree_label} "
+        f"Top-ranked trajectory is {top_role} ({paths[0].matchScore}% ML probability), backed by {degree_label} "
         f"from {inst_label} and verified proficiency in {pretty_top_skills}."
     )
 
-    exp_label = filters.experience if filters.experience and filters.experience != "All" else "Mid-to-Senior"
     market_insight = (
-        f"Regional benchmark for {location_str} ({exp_label} level, {requested_industry} filter): "
+        f"Regional benchmark for {location_str} ({seniority_label}, {requested_industry} filter): "
         f"strongest statistical alignment lies in {top_family} roles led by {top_role} ({paths[0].salaryRange}). "
         f"Results generated 100% locally via zero-API custom ML inference."
     )

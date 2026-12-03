@@ -394,10 +394,10 @@ export const CareerPathsPage = () => {
 
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      {/* Match Score Badge */}
+                      {/* Exact ML Model Confidence Match Badge */}
                       <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-xs font-bold bg-accent/10 text-accent border border-accent/20">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{path.matchScore}% Match</span>
+                        <span>{path.matchScore}% ML Match</span>
                       </span>
 
                       {/* Track Category Pill */}

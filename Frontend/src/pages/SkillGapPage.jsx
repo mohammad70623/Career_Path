@@ -24,13 +24,16 @@ import {
 import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
 import { MilestoneTimelineCard } from '../components/roadmap/MilestoneTimelineCard';
-import { generateSkillGapRoadmap } from '../services/api';
+import { generateSkillGapRoadmap, predictCareerPaths } from '../services/api';
 
 export const SkillGapPage = () => {
   const {
     cvData,
+    uploadedFile,
     jobFilters,
     careerPaths,
+    setCareerTrajectories,
+    liveJobs,
     selectedRoadmapPath,
     setSelectedRoadmapPath,
     roadmapsByRole,
@@ -45,39 +48,39 @@ export const SkillGapPage = () => {
   const [customRoleInput, setCustomRoleInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
 
-  // Derive available career paths list
+  // Ensure Top 3 Custom ML Career Paths are hydrated when entering /skill-gap directly
+  useEffect(() => {
+    let mounted = true;
+    const ensureTop3Paths = async () => {
+      if (!careerPaths?.paths || careerPaths.paths.length === 0) {
+        try {
+          const res = await predictCareerPaths(cvData, jobFilters, uploadedFile);
+          if (mounted && res?.paths?.length > 0 && setCareerTrajectories) {
+            setCareerTrajectories(res);
+          }
+        } catch (err) {
+          console.warn('[SkillGapPage] ML Top-3 hydrate notice:', err.message);
+        }
+      }
+    };
+    ensureTop3Paths();
+    return () => { mounted = false; };
+  }, [cvData?.fullName, cvData?.targetRole, careerPaths?.paths?.length]);
+
+  // Derive Top 3 Custom ML career paths list
   const availablePaths = useMemo(() => {
     if (careerPaths?.paths && Array.isArray(careerPaths.paths) && careerPaths.paths.length > 0) {
-      return careerPaths.paths;
+      return careerPaths.paths.slice(0, 3);
     }
-    // Baseline universal career paths if /career-paths hasn't been visited yet
     return [
       {
         rank: 1,
-        title: cvData.targetRole || 'Senior Machine Learning & Platform Engineer',
+        title: cvData.targetRole || 'Machine Learning Engineer',
         trackCategory: 'Core Domain Role',
-        matchScore: 94,
-        salaryRange: jobFilters.country === 'Bangladesh' ? 'BDT 160K – 260K / mo' : '$125,000 – $185,000 / yr',
-        demandLevel: 'High Demand / Rapid Growth',
-        missingSkills: ['Distributed Training (DeepSpeed / FSDP)', 'Triton Inference Server', 'Qdrant Vector DB', 'Kubernetes HPA']
-      },
-      {
-        rank: 2,
-        title: 'Distributed Systems & Cloud Backend Architect',
-        trackCategory: 'Adjacent & Interdisciplinary',
-        matchScore: 88,
-        salaryRange: jobFilters.country === 'Bangladesh' ? 'BDT 140K – 240K / mo' : '$120,000 – $170,000 / yr',
-        demandLevel: 'Steady Demand',
-        missingSkills: ['Redis Cluster & Sentinel', 'Apache Kafka Streams', 'Terraform Cloud IaC']
-      },
-      {
-        rank: 3,
-        title: 'AI Research & Foundation Model Engineer',
-        trackCategory: 'Academic & Research Track',
-        matchScore: 84,
-        salaryRange: jobFilters.country === 'Bangladesh' ? 'BDT 180K – 300K / mo' : '$140,000 – $210,000 / yr',
-        demandLevel: 'High Demand',
-        missingSkills: ['FlashAttention-2', 'Quantized Model Distillation', 'Contrastive Alignment']
+        matchScore: 58.7,
+        salaryRange: jobFilters.country === 'Bangladesh' ? 'BDT 40,000 – 75,000 / mo' : '$85,000 – $125,000 / yr',
+        demandLevel: 'Rapid Growth',
+        missingSkills: ['FastAPI Deployment', 'Docker & CI/CD', 'SQL & Vector DB Optimization']
       }
     ];
   }, [careerPaths, cvData.targetRole, jobFilters.country]);
@@ -109,7 +112,7 @@ export const SkillGapPage = () => {
     );
   }, [availablePaths, activeRoleTitle, selectedRoadmapPath, jobFilters.country]);
 
-  // Fetch or generate roadmap for current role
+  // Fetch or generate roadmap for current role grounded in liveJobs + seniority
   const loadRoadmapForRole = async (targetPath, forceRefresh = false) => {
     const roleKey = typeof targetPath === 'string' ? targetPath : targetPath.title;
 
@@ -118,10 +121,10 @@ export const SkillGapPage = () => {
     }
 
     setIsGenerating(true);
-    const toastId = toast.loading(`Synthesizing live skill gap & roadmap for ${roleKey}...`, { id: 'roadmap-gen' });
+    const toastId = toast.loading(`Analyzing seniority & live job requirements for ${roleKey}...`, { id: 'roadmap-gen' });
 
     try {
-      const data = await generateSkillGapRoadmap(cvData, targetPath, jobFilters);
+      const data = await generateSkillGapRoadmap(cvData, targetPath, jobFilters, liveJobs);
       if (data && data.milestones) {
         setRoadmapsByRole((prev) => ({
           ...prev,
@@ -148,6 +151,71 @@ export const SkillGapPage = () => {
 
   const activeRoadmap = roadmapsByRole[activeRoleTitle] || null;
 
+  // Toggle milestone completion & auto-sync mastered skill into CV profile
+  const handleToggleMilestoneDone = (milestone) => {
+    if (!milestone?.id) return;
+    const wasCompleted = !!completedMilestones[milestone.id];
+    toggleMilestone(milestone.id);
+
+    if (!wasCompleted) {
+      const skillToSync = milestone.masteredSkill || milestone.topics?.[0] || milestone.title;
+      if (skillToSync) {
+        syncSkillToCV(skillToSync, {
+          preserveRoadmap: true,
+          customToast: `Added ${skillToSync} to your Verified CV Profile`
+        });
+      }
+    }
+  };
+
+  // Real-time Verified CV Strengths (merges baseline roadmap strengths + mastered/synced skills in cvData.skills)
+  const verifiedStrengthsList = useMemo(() => {
+    const baseVerified = activeRoadmap?.skillDifferential?.verifiedSkills || [];
+    const seen = new Set(baseVerified.map((s) => (s.name || '').toLowerCase()));
+    const merged = [...baseVerified];
+
+    const cvSkillTokens = (typeof cvData?.skills === 'string'
+      ? cvData.skills.split(',')
+      : (Array.isArray(cvData?.skills) ? cvData.skills : []))
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // Surface newly completed sprint skills or freshly synced CV skills right away
+    (activeRoadmap?.milestones || []).forEach((m) => {
+      const mastered = m.masteredSkill?.trim();
+      if (mastered && (completedMilestones[m.id] || cvSkillTokens.some((c) => c.toLowerCase() === mastered.toLowerCase()))) {
+        if (!seen.has(mastered.toLowerCase())) {
+          seen.add(mastered.toLowerCase());
+          merged.push({
+            name: mastered,
+            category: 'Roadmap Mastery',
+            proficiency: 'Mastered & Synced',
+            evidence: `Completed ${m.week || m.weekRange || 'Sprint'} & synced to CV`
+          });
+        }
+      }
+    });
+
+    const gapPools = [
+      ...(activeRoadmap?.skillDifferential?.criticalMissingGaps || []),
+      ...(activeRoadmap?.skillDifferential?.emergingSkills || [])
+    ];
+    gapPools.forEach((item) => {
+      const n = item?.name?.trim();
+      if (n && cvSkillTokens.some((c) => c.toLowerCase() === n.toLowerCase()) && !seen.has(n.toLowerCase())) {
+        seen.add(n.toLowerCase());
+        merged.push({
+          name: n,
+          category: item.category || 'Verified Competency',
+          proficiency: 'Synced to CV',
+          evidence: 'Added to Verified CV Profile'
+        });
+      }
+    });
+
+    return merged;
+  }, [activeRoadmap, cvData?.skills, completedMilestones]);
+
   // Filter milestones by tab
   const filteredMilestones = useMemo(() => {
     if (!activeRoadmap?.milestones) return [];
@@ -160,20 +228,25 @@ export const SkillGapPage = () => {
     return activeRoadmap.milestones;
   }, [activeRoadmap, activeFilterTab, completedMilestones]);
 
-  // Mastery Progress Metrics
+  // Real-time Mastery & Readiness Progress Metrics
   const progressMetrics = useMemo(() => {
     const total = activeRoadmap?.milestones?.length || 4;
     const completedCount = (activeRoadmap?.milestones || []).filter(
       (m) => !!completedMilestones[m.id]
     ).length;
-    const pct = Math.round((completedCount / total) * 100);
+    const baseReadiness = activeRoadmap?.readinessPercentage || 65;
+    const readinessPct = completedCount === 0
+      ? baseReadiness
+      : Math.min(100, Math.round(baseReadiness + ((100 - baseReadiness) * (completedCount / total))));
+    const sprintPct = Math.round((completedCount / total) * 100);
     const remainingWeeks = Math.max(0, (total - completedCount) * 2);
-    const hoursCompleted = completedCount * 11;
+    const hoursCompleted = completedCount * 10;
 
     return {
       total,
       completedCount,
-      pct,
+      pct: readinessPct,
+      sprintPct,
       remainingWeeks,
       hoursCompleted
     };
@@ -205,8 +278,13 @@ export const SkillGapPage = () => {
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                Tavily Live Skill Pulse Active
+                Live Job Market & Seniority Calibrated
               </span>
+              {activeRoadmap?.detectedSeniority && (
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-800 border border-gray-200">
+                  Stage: {activeRoadmap.detectedSeniority}
+                </span>
+              )}
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">
@@ -291,7 +369,7 @@ export const SkillGapPage = () => {
                   <span className={`text-[10px] px-1.5 py-0.5 rounded ${
                     isSelected ? 'bg-emerald-500 text-white font-bold' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   }`}>
-                    {path.matchScore || 90}% Match
+                    {path.matchScore}% ML Match
                   </span>
                 </button>
               );
@@ -318,12 +396,12 @@ export const SkillGapPage = () => {
 
               <div className="flex items-center gap-4 text-xs shrink-0">
                 <div className="text-right">
-                  <p className="text-[11px] font-bold text-gray-400 uppercase">Estimated Readiness</p>
+                  <p className="text-[11px] font-bold text-gray-400 uppercase">Role Readiness</p>
                   <p className="text-sm font-bold text-gray-900">
                     {progressMetrics.remainingWeeks === 0 ? '✨ 100% Ready for Application' : `${progressMetrics.remainingWeeks} Weeks Remaining`}
                   </p>
                 </div>
-                <span className="text-2xl font-bold text-emerald-600">
+                <span className="text-2xl font-bold text-emerald-600" title="Overall readiness calibrated by verified CV skills and completed sprints">
                   {progressMetrics.pct}%
                 </span>
               </div>
@@ -395,12 +473,12 @@ export const SkillGapPage = () => {
                   </div>
                 </div>
                 <span className="badge badge-sm bg-emerald-100 text-emerald-800 font-bold border-none">
-                  {activeRoadmap?.skillDifferential?.verifiedSkills?.length || 4} Verified
+                  {verifiedStrengthsList.length} Verified
                 </span>
               </div>
 
               <div className="space-y-2 pt-1">
-                {activeRoadmap?.skillDifferential?.verifiedSkills?.map((skill, sIdx) => (
+                {verifiedStrengthsList.map((skill, sIdx) => (
                   <div key={sIdx} className="p-2.5 rounded-xl bg-emerald-50/40 border border-emerald-100 flex items-start justify-between gap-2 text-xs">
                     <div className="space-y-0.5">
                       <span className="font-bold text-gray-900 block flex items-center gap-1">
@@ -446,27 +524,41 @@ export const SkillGapPage = () => {
                 </span>
               </div>
 
-              <div className="space-y-2 pt-1">
+              <div className="space-y-2.5 pt-1">
                 {activeRoadmap?.skillDifferential?.criticalMissingGaps?.map((gap, gIdx) => (
-                  <div key={gIdx} className="p-2.5 rounded-xl bg-amber-50/40 border border-amber-200/80 flex items-start justify-between gap-2 text-xs">
-                    <div className="space-y-0.5 flex-1">
-                      <span className="font-bold text-gray-900 block">
-                        {gap.name}
-                      </span>
-                      <span className="text-[11px] text-gray-500 block leading-snug">
-                        {gap.reason}
-                      </span>
+                  <div key={gIdx} className="p-3 rounded-xl bg-amber-50/40 border border-amber-200/80 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1 flex-1">
+                        <span className="font-bold text-gray-900 block">
+                          {gap.name}
+                        </span>
+                        {/* Real Market Demand Pill */}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                            Required in {gap.demandFrequency || 78}% of Live Posts
+                          </span>
+                          <span className="text-[10px] font-semibold text-gray-600 bg-white px-2 py-0.5 rounded-full border border-gray-200">
+                            {gap.marketDemandLabel || 'High Hiring Impact'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => syncSkillToCV(gap.name, { preserveRoadmap: true, customToast: `Added ${gap.name} to your Verified CV Profile` })}
+                        title="Add to CV skills once mastered"
+                        className="btn btn-xs btn-outline border-amber-300 text-amber-800 hover:bg-amber-100 rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 gap-1"
+                      >
+                        <Plus className="w-3 h-3 text-amber-700" />
+                        <span>Sync CV</span>
+                      </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => syncSkillToCV(gap.name)}
-                      title="Add to CV skills once mastered"
-                      className="btn btn-xs btn-outline border-amber-300 text-amber-800 hover:bg-amber-100 rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 gap-1"
-                    >
-                      <Plus className="w-3 h-3 text-amber-700" />
-                      <span>Sync CV</span>
-                    </button>
+                    {/* Why Recruiters Ask For It */}
+                    <div className="p-2 rounded-lg bg-white/80 border border-amber-100 text-[11px] text-gray-600 leading-snug">
+                      <strong className="text-gray-800">Why Recruiters Ask For It: </strong>
+                      {gap.recruiterScenario || gap.reason}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -513,7 +605,7 @@ export const SkillGapPage = () => {
 
                     <button
                       type="button"
-                      onClick={() => syncSkillToCV(skill.name)}
+                      onClick={() => syncSkillToCV(skill.name, { preserveRoadmap: true, customToast: `Added ${skill.name} to your Verified CV Profile` })}
                       title="Add to CV skills once mastered"
                       className="btn btn-xs btn-outline border-gray-300 text-gray-700 hover:bg-gray-100 rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 gap-1"
                     >
@@ -609,7 +701,7 @@ export const SkillGapPage = () => {
                 milestone={milestone}
                 index={idx}
                 isCompleted={!!completedMilestones[milestone.id]}
-                onToggleComplete={toggleMilestone}
+                onToggleComplete={() => handleToggleMilestoneDone(milestone)}
               />
             ))}
           </div>

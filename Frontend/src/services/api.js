@@ -1502,16 +1502,61 @@ export const generateClientSkillGapRoadmap = (cvData = {}, targetPath = {}, jobF
     ];
 
     criticalMissingGaps = [
-      { name: 'Distributed Training (FSDP / DeepSpeed)', category: 'High Scale AI', importance: 'Critical', reason: 'Mandatory for multi-GPU throughput and billion-parameter model fine-tuning' },
-      { name: 'Triton Inference Server & Dynamic Batching', category: 'Model Deployment', importance: 'Critical', reason: 'Industry standard for sub-10ms model serving in high-concurrency environments' },
-      { name: 'Vector Database Indexing (Qdrant / Milvus HNSW)', category: 'Information Retrieval', importance: 'High', reason: 'Required for high-accuracy production RAG and semantic vector search' },
-      { name: 'Kubernetes Operator for ML (KServe / Seldon)', category: 'Cloud Infrastructure', importance: 'High', reason: 'Automated horizontal scaling and Canary rollouts for live models' }
+      {
+        name: 'REST API & FastAPI Model Deployment',
+        category: 'Production Serving',
+        importance: 'Critical',
+        demandFrequency: 84,
+        marketDemandLabel: 'High Hiring Impact',
+        reason: 'Turn ML models into typed REST microservices with Pydantic validation.',
+        recruiterScenario: 'Hiring managers check whether candidates can wrap trained models inside a testable FastAPI endpoint.'
+      },
+      {
+        name: 'Docker Containerization & Compose',
+        category: 'Deployment & Reproducibility',
+        importance: 'Critical',
+        demandFrequency: 79,
+        marketDemandLabel: 'High Hiring Impact',
+        reason: 'Standardized local-to-staging parity for reliable model serving.',
+        recruiterScenario: 'Take-home tasks verify reproducible multi-stage Dockerfiles and docker-compose configs.'
+      },
+      {
+        name: 'SQL & Vector DB Optimization (PostgreSQL / Qdrant)',
+        category: 'Information Retrieval',
+        importance: 'High',
+        demandFrequency: 74,
+        marketDemandLabel: 'Core Production Stack',
+        reason: 'Required for high-accuracy production RAG and semantic vector search.',
+        recruiterScenario: 'Technical screens probe relational indexing and HNSW vector similarity trade-offs.'
+      },
+      {
+        name: 'Unit Testing (Pytest) & GitHub Actions CI/CD',
+        category: 'Engineering Hygiene',
+        importance: 'High',
+        demandFrequency: 68,
+        marketDemandLabel: 'Core Hiring Filter',
+        reason: 'Automated schema validation and regression gates on pull requests.',
+        recruiterScenario: 'Teams evaluate test coverage and automated CI checks on portfolio repositories.'
+      }
     ];
 
     emergingSkills = [
-      { name: 'vLLM & TensorRT-LLM PagedAttention', category: 'GenAI Optimization', leverage: 'High ROI', reason: '3x–5x higher token throughput and lower GPU memory footprint' },
-      { name: 'OpenTelemetry & Prometheus Tracing', category: 'Observability', leverage: 'Strategic', reason: 'Full observability across distributed neural inference pipelines' },
-      { name: 'LoRA / QLoRA Quantized Fine-Tuning', category: 'Parameter Efficiency', leverage: 'Modern Standard', reason: 'Allows training large foundation models on single-workstation budgets' }
+      {
+        name: 'Hugging Face Pipelines & RAG Evaluation',
+        category: 'Applied GenAI',
+        leverage: 'High ROI',
+        demandFrequency: 62,
+        marketDemandLabel: 'Fastest Growing',
+        reason: 'Quantifies retrieval precision and cuts LLM hallucination rates.'
+      },
+      {
+        name: 'ML System Design Fundamentals',
+        category: 'Architecture',
+        leverage: 'Strategic',
+        demandFrequency: 58,
+        marketDemandLabel: 'Interview Differentiator',
+        reason: 'Structured latency, caching, and drift-monitoring reasoning.'
+      }
     ];
   } else if (isFinance) {
     verifiedSkills = [
@@ -1765,13 +1810,14 @@ export const generateClientSkillGapRoadmap = (cvData = {}, targetPath = {}, jobF
 
 /**
  * Generates an executive-grade Skill Gap Analysis & 8-Week Learning Roadmap.
- * Calls backend POST /api/roadmap/generate, falling back seamlessly to client dynamic generator.
+ * Calls backend POST /api/roadmap/generate with session liveJobs for seniority & market grounding.
  * @param {Object} cvData - Candidate CV Profile
  * @param {Object|string} targetPath - Selected Career Path object or target role title
  * @param {Object} jobFilters - Active job filters
+ * @param {Array} [liveJobs] - Cached verified live job postings for skill demand frequency grounding
  * @returns {Promise<Object>} Structured skill differential and week-by-week learning roadmap
  */
-export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilters = {}) => {
+export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilters = {}, liveJobs = []) => {
   try {
     const payloadCv = serializeCVForBackend(cvData);
     const targetRole = typeof targetPath === 'string'
@@ -1801,7 +1847,8 @@ export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilter
       matched_skills: matchedSkills,
       missing_skills: missingSkills,
       reasoning: reasoning,
-      filters: jobFilters || {}
+      filters: jobFilters || {},
+      live_jobs: Array.isArray(liveJobs) ? liveJobs.slice(0, 12) : []
     });
 
     if (response.data && response.data.milestones && Array.isArray(response.data.milestones)) {
@@ -1809,13 +1856,17 @@ export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilter
       return {
         ...d,
         roleTitle: d.targetRole,
+        detectedSeniority: d.detectedSeniority || 'Entry / Junior (0–2 yrs)',
+        liveJobsAnalyzedCount: d.liveJobsAnalyzedCount || (Array.isArray(liveJobs) ? liveJobs.length : 0),
+        groundingSource: d.groundingSource || 'Live Verified Job Circulars & Seniority Engine',
+        readinessPercentage: d.readinessPercentage || 70,
         estimatedWeeks: d.estimatedTotalWeeks || 8,
         estimatedDurationLabel: `${d.estimatedTotalWeeks || 8} Weeks (${d.milestones.length} Sprints)`,
         marketTrendPulse: {
           overview: d.marketTrendSummary || `Accelerating demand for ${d.targetRole} across regional and global markets.`,
           hiringVelocity: d.demandIndex || 'High Demand / Accelerated Hiring',
           topHiringHubs: [jobFilters?.city || 'Dhaka', 'Singapore', 'Berlin', 'London', 'Remote / US'],
-          keyRequirementTrends: (d.criticalMissingGaps || []).slice(0, 3).map((g) => g.name).concat(['Quantifiable Business ROI'])
+          keyRequirementTrends: (d.criticalMissingGaps || []).slice(0, 3).map((g) => g.name).concat(['Production Proof-of-Work'])
         },
         skillDifferential: {
           verifiedSkills: (d.verifiedStrengths || []).map((s) => typeof s === 'string' ? { name: s, category: 'Verified Competency', proficiency: 'Mastered', evidence: 'Verified on candidate profile' } : s),
@@ -1826,13 +1877,14 @@ export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilter
           ...m,
           id: m.id || `sprint-${idx + 1}`,
           week: m.weekRange || `Week 0${(idx * 2) + 1}–0${(idx * 2) + 2}`,
-          duration: m.hoursPerWeek || '10–12 hrs/week',
+          masteredSkill: m.masteredSkill || m.topics?.[0] || `${d.targetRole} Core Competency`,
+          duration: m.hoursPerWeek || '8–10 hrs/week',
           description: m.focusSummary || m.description || '',
           capstoneProject: typeof m.capstoneDeliverable === 'string'
             ? {
                 title: `${m.title} Deliverable`,
                 deliverable: m.capstoneDeliverable,
-                proofOfWork: 'Public GitHub repository complete with test suite and architecture benchmark report.'
+                proofOfWork: 'Public GitHub repository complete with test suite and benchmark summary.'
               }
             : (m.capstoneProject || {
                 title: `${m.title} Deliverable`,

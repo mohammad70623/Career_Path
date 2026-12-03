@@ -34,7 +34,7 @@ from app.services.cv_analyzer import analyze_cv_profile
 from app.services.career_recommender import predict_career_paths
 from app.services.fraud_detector import evaluate_job_fraud
 from app.services.job_search_service import fetch_and_verify_live_jobs
-from app.services.roadmap_service import generate_role_roadmap
+from app.services.skill_gap_service import generate_role_roadmap
 
 app = FastAPI(
     title="NextJob AI Career Engine",
@@ -202,9 +202,9 @@ async def check_job_fraud_endpoint(req: JobFraudCheckRequest):
 @app.post("/api/roadmap/generate", response_model=RoadmapGenerateResponse)
 async def generate_roadmap_endpoint(req: RoadmapGenerateRequest):
     """
-    Real-Time Tavily Market Intelligence + OpenAI Skill Gap & Learning Roadmap Engine.
-    Generates tailored 8-week curriculum, verified strengths, critical missing gaps,
-    emerging competencies, and curated multi-platform resources for the selected career path.
+    Seniority-Aware & Live-Job-Grounded Skill Gap & Learning Roadmap Engine.
+    Generates tailored 8-week curriculum calibrated by candidate seniority, live job circular
+    demand frequencies, and authentic verified official documentation links.
     """
     try:
         response = await generate_role_roadmap(req)
