@@ -38,6 +38,7 @@ import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
 import { analyzeCVUniversal, searchLiveJobsWithGuard } from '../services/api';
 import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
+import { SmartApplyModal } from '../components/jobs/SmartApplyModal';
 
 export const DashboardPage = () => {
   const navigate = useNavigate();
@@ -66,6 +67,7 @@ export const DashboardPage = () => {
 
   // Modal inspection state for viewing ML risk signals of any job
   const [selectedInspectionJob, setSelectedInspectionJob] = useState(null);
+  const [selectedSmartApplyJob, setSelectedSmartApplyJob] = useState(null);
 
   // --------------------------------------------------------------------------
   // Auto-Hydrate Pipeline: Auto-fetch real CV score & live Tavily jobs on mount
@@ -858,6 +860,17 @@ export const DashboardPage = () => {
         job={selectedInspectionJob}
         isOpen={Boolean(selectedInspectionJob)}
         onClose={() => setSelectedInspectionJob(null)}
+        onSmartApply={(j) => {
+          setSelectedInspectionJob(null);
+          setSelectedSmartApplyJob(j);
+        }}
+      />
+
+      {/* 6. HITL SMART APPLY MODAL */}
+      <SmartApplyModal
+        job={selectedSmartApplyJob}
+        isOpen={Boolean(selectedSmartApplyJob)}
+        onClose={() => setSelectedSmartApplyJob(null)}
       />
     </div>
   );

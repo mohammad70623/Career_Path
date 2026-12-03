@@ -22,12 +22,14 @@ import {
   Eye,
   SlidersHorizontal,
   DollarSign,
-  Globe
+  Globe,
+  Zap
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
 import { MLFraudScannerCard } from '../components/jobs/MLFraudScannerCard';
 import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
+import { SmartApplyModal } from '../components/jobs/SmartApplyModal';
 import { searchLiveJobsWithGuard } from '../services/api';
 
 export const LiveJobsPage = () => {
@@ -49,6 +51,7 @@ export const LiveJobsPage = () => {
   const [safetyFilter, setSafetyFilter] = useState('all'); // 'all' | 'safe' | 'flagged'
   const [isFetching, setIsFetching] = useState(false);
   const [selectedJobForDetails, setSelectedJobForDetails] = useState(null);
+  const [selectedJobForSmartApply, setSelectedJobForSmartApply] = useState(null);
 
   // High Scam Risk Warning Modal State
   const [warningModalJob, setWarningModalJob] = useState(null);
@@ -593,19 +596,44 @@ export const LiveJobsPage = () => {
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleApplyClick(job)}
-                      disabled={isScam}
-                      className={`btn btn-xs rounded-lg gap-1.5 font-semibold transition-all ${
-                        isScam
-                          ? 'bg-rose-100 text-rose-500 border border-rose-200 cursor-not-allowed opacity-80'
-                          : 'bg-gray-900 hover:bg-black text-white'
-                      }`}
-                      title={isScam ? 'Application blocked due to High Scam Risk' : `Apply directly at ${job.domainHostname || job.company}`}
-                    >
-                      <span>{isScam ? 'Scam Risk Blocked' : 'Apply at Original Source ↗'}</span>
-                    </button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => handleApplyClick(job)}
+                        disabled={isScam}
+                        className={`btn btn-xs rounded-lg gap-1 font-semibold transition-all ${
+                          isScam
+                            ? 'hidden'
+                            : 'btn-outline border-gray-300 text-gray-700 hover:bg-gray-100'
+                        }`}
+                        title={`Apply directly at ${job.domainHostname || job.company}`}
+                      >
+                        <span>Apply at Original Source ↗</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => (isScam ? handleApplyClick(job) : setSelectedJobForSmartApply(job))}
+                        className={`btn btn-xs rounded-lg gap-1.5 font-semibold transition-all ${
+                          isScam
+                            ? 'bg-rose-100 text-rose-600 border border-rose-200 hover:bg-rose-200'
+                            : 'bg-gray-900 hover:bg-black text-white shadow-2xs'
+                        }`}
+                        title={isScam ? 'High Scam Risk Detected — Review Risk Signals' : 'Launch HITL Smart Apply with CV PDF & Tailored Draft'}
+                      >
+                        {isScam ? (
+                          <>
+                            <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+                            <span>High Scam Risk • Apply Blocked</span>
+                          </>
+                        ) : (
+                          <>
+                            <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>⚡ Smart Apply</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -691,6 +719,17 @@ export const LiveJobsPage = () => {
         job={selectedJobForDetails}
         isOpen={Boolean(selectedJobForDetails)}
         onClose={() => setSelectedJobForDetails(null)}
+        onSmartApply={(j) => {
+          setSelectedJobForDetails(null);
+          setSelectedJobForSmartApply(j);
+        }}
+      />
+
+      {/* 6. AUTONOMOUS HITL SMART APPLY MODAL */}
+      <SmartApplyModal
+        job={selectedJobForSmartApply}
+        isOpen={Boolean(selectedJobForSmartApply)}
+        onClose={() => setSelectedJobForSmartApply(null)}
       />
     </div>
   );

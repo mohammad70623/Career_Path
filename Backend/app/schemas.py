@@ -71,21 +71,21 @@ class ActionableSolutionItem(BaseModel):
     status: str = Field(default="Needs Optimization", description="Audit status")
 
 class CVProfile(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    fullName: str = Field(default="", description="Candidate full legal or professional name")
-    targetRole: str = Field(default="", description="Primary job title or career target")
-    email: str = Field(default="", description="Contact email address")
-    phone: str = Field(default="", description="Contact phone or mobile number")
-    location: str = Field(default="", description="City and country of residence")
-    linkedin: str = Field(default="", description="LinkedIn profile URL")
-    github: str = Field(default="", description="GitHub profile URL")
-    portfolio: str = Field(default="", description="Personal website or portfolio URL")
-    summary: str = Field(default="", description="Executive career summary and professional narrative")
-    skills: Union[str, List[str]] = Field(default="", description="Comma-separated string or list of technical skills")
-    experience: Union[str, List[ExperienceItem], List[dict]] = Field(default="", description="Chronological work experience entries")
-    projects: Union[str, List[ProjectItem], List[dict]] = Field(default="", description="Key software or research projects")
-    education: Union[str, List[EducationItem], List[dict]] = Field(default_factory=list, description="Array of multi-level academic credentials")
-    certifications: Union[str, List[str]] = Field(default="", description="List of recognized industry certifications and honors")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    fullName: Optional[str] = Field(default="", description="Candidate full legal or professional name")
+    targetRole: Optional[str] = Field(default="", description="Primary job title or career target")
+    email: Optional[str] = Field(default="", description="Contact email address")
+    phone: Optional[str] = Field(default="", description="Contact phone or mobile number")
+    location: Optional[str] = Field(default="", description="City and country of residence")
+    linkedin: Optional[str] = Field(default="", description="LinkedIn profile URL")
+    github: Optional[str] = Field(default="", description="GitHub profile URL")
+    portfolio: Optional[str] = Field(default="", description="Personal website or portfolio URL")
+    summary: Optional[str] = Field(default="", description="Executive career summary and professional narrative")
+    skills: Optional[Union[str, List[Any]]] = Field(default="", description="Comma-separated string or list of technical skills")
+    experience: Optional[Union[str, List[ExperienceItem], List[dict]]] = Field(default="", description="Chronological work experience entries")
+    projects: Optional[Union[str, List[ProjectItem], List[dict]]] = Field(default="", description="Key software or research projects")
+    education: Optional[Union[str, List[EducationItem], List[dict]]] = Field(default_factory=list, description="Array of multi-level academic credentials")
+    certifications: Optional[Union[str, List[Any]]] = Field(default="", description="List of recognized industry certifications and honors")
     rawText: Optional[str] = Field(default="", description="Verbatim raw text extracted from uploaded resume file")
     experienceList: Optional[List[Any]] = Field(default_factory=list, description="Structured work experience entries list")
     projectsList: Optional[List[Any]] = Field(default_factory=list, description="Structured key projects entries list")
@@ -94,6 +94,13 @@ class CVProfile(BaseModel):
     @classmethod
     def normalize_fields_before(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            for str_field in (
+                "fullName", "targetRole", "email", "phone", "location",
+                "linkedin", "github", "portfolio", "summary", "rawText"
+            ):
+                if data.get(str_field) is None:
+                    data[str_field] = ""
+
             # Normalize experienceList and experience
             exp = data.get("experience")
             exp_list = data.get("experienceList")
@@ -474,25 +481,44 @@ class JobFraudCheckResponse(BaseModel):
     riskSignals: List[str] = Field(default_factory=list, description="Human-readable trust and risk evidence signals")
 
 class LiveJobItem(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    id: str = Field(default="", description="Unique job listing ID")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    id: Optional[str] = Field(default="", description="Unique job listing ID")
     source_id: Optional[int] = Field(default=None, description="Index reference to Tavily source item")
-    title: str = Field(default="", description="Job title")
-    company: str = Field(default="", description="Company name")
-    location: str = Field(default="", description="Job location")
-    salary: str = Field(default="", description="Salary range")
-    jobType: str = Field(default="Full-time", description="Job type, e.g. Full-time, Hybrid, Remote")
-    postedAt: str = Field(default="Recently", description="Posting timestamp or relative age")
-    source: str = Field(default="Direct Portal", description="Job board source e.g. LinkedIn, Bdjobs, Greenhouse")
-    sourcePlatform: str = Field(default="Company Career Portal", description="Classified source platform e.g. Company Career Portal, LinkedIn, Bdjobs, Indeed, Social Media Post")
-    domainHostname: str = Field(default="", description="Clean verified domain name e.g. careers.bkash.com, linkedin.com, bdjobs.com")
-    applyUrl: str = Field(default="", description="Direct application link")
-    cvMatchScore: int = Field(default=85, description="Candidate CV match percentage (0-100)")
-    fraudProbability: int = Field(default=5, description="Scam probability score (0-100)")
-    safetyStatus: str = Field(default="Verified Safe", description="'Verified Safe', 'Caution / Unverified', or 'High Scam Risk'")
-    modelSource: str = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
-    riskSignals: List[str] = Field(default_factory=list, description="Trust and risk indicators")
-    description: str = Field(default="", description="Comprehensive job overview, role specifications, core responsibilities, and required qualifications")
+    title: Optional[str] = Field(default="", description="Job title")
+    company: Optional[str] = Field(default="", description="Company name")
+    location: Optional[str] = Field(default="", description="Job location")
+    salary: Optional[str] = Field(default="", description="Salary range")
+    jobType: Optional[str] = Field(default="Full-time", description="Job type, e.g. Full-time, Hybrid, Remote")
+    postedAt: Optional[str] = Field(default="Recently", description="Posting timestamp or relative age")
+    source: Optional[str] = Field(default="Direct Portal", description="Job board source e.g. LinkedIn, Bdjobs, Greenhouse")
+    sourcePlatform: Optional[str] = Field(default="Company Career Portal", description="Classified source platform e.g. Company Career Portal, LinkedIn, Bdjobs, Indeed, Social Media Post")
+    domainHostname: Optional[str] = Field(default="", description="Clean verified domain name e.g. careers.bkash.com, linkedin.com, bdjobs.com")
+    applyUrl: Optional[str] = Field(default="", description="Direct application link")
+    cvMatchScore: Optional[Union[float, int]] = Field(default=85, description="Candidate CV match percentage (0-100)")
+    fraudProbability: Optional[Union[float, int]] = Field(default=5, description="Scam probability score (0-100)")
+    safetyStatus: Optional[str] = Field(default="Verified Safe", description="'Verified Safe', 'Caution / Unverified', or 'High Scam Risk'")
+    modelSource: Optional[str] = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
+    riskSignals: Optional[List[Any]] = Field(default_factory=list, description="Trust and risk indicators (strings or {text, type} dicts)")
+    description: Optional[str] = Field(default="", description="Comprehensive job overview, role specifications, core responsibilities, and required qualifications")
+
+    @model_validator(mode="before")
+    @classmethod
+    def sanitize_nullable_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in (
+                "id", "title", "company", "location", "salary", "jobType",
+                "postedAt", "source", "sourcePlatform", "domainHostname",
+                "applyUrl", "safetyStatus", "modelSource", "description"
+            ):
+                if data.get(field) is None:
+                    data[field] = ""
+            if data.get("riskSignals") is None:
+                data["riskSignals"] = []
+            if data.get("cvMatchScore") is None:
+                data["cvMatchScore"] = 85
+            if data.get("fraudProbability") is None:
+                data["fraudProbability"] = 5
+        return data
 
 class LiveJobsSearchRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -589,3 +615,49 @@ class RoadmapGenerateResponse(BaseModel):
     criticalMissingGaps: List[SkillGapItem] = Field(default_factory=list, description="Essential skills required for competitive hiring")
     emergingSkills: List[SkillGapItem] = Field(default_factory=list, description="Modern high-leverage tools offering compensation advantage")
     milestones: List[RoadmapMilestone] = Field(default_factory=list, description="Chronological 8-week structured learning milestones")
+
+
+# ============================================================================
+# Autonomous HITL Smart Job Application Models
+# ============================================================================
+
+class SmartApplyAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    cv: CVProfile
+    job: LiveJobItem
+
+class SmartApplyAnalyzeResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    applicationMode: str = Field(default="portal", description="'email' if a direct recruiter email is detected, else 'portal'")
+    detectedEmail: str = Field(default="", description="Extracted recruiter/HR email address if found in circular")
+    portalPlatform: str = Field(default="Company Career Portal", description="e.g. 'Company Career Portal', 'LinkedIn', 'Bdjobs', 'Direct Email'")
+    subject: str = Field(default="", description="Tailored concise email subject line")
+    emailBody: str = Field(default="", description="Tailored, concise application email body grounded in candidate CV and job circular")
+    coverLetter: str = Field(default="", description="Structured formal tailored cover letter")
+    portalFormAnswers: List[Dict[str, str]] = Field(default_factory=list, description="Quick copy-paste portal screening Q&A pairs")
+    alignmentHighlights: List[str] = Field(default_factory=list, description="Key CV-to-circular matching highlights")
+
+class ExecuteApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    toEmail: Optional[str] = Field(default="", description="Target recruiter or HR recipient email address")
+    subject: Optional[str] = Field(default="", description="Approved email subject")
+    emailBody: Optional[str] = Field(default="", description="Approved email body")
+    coverLetter: Optional[str] = Field(default="", description="Optional cover letter text")
+    cv: CVProfile
+    cvPdfBase64: Optional[str] = Field(default="", description="Base64 encoded uploaded CV PDF if available")
+    cvFileName: Optional[str] = Field(default="", description="Original uploaded CV PDF filename")
+    jobTitle: Optional[str] = Field(default="", description="Applied job title")
+    company: Optional[str] = Field(default="", description="Target hiring company")
+    senderEmail: Optional[str] = Field(default="", description="Optional per-user sender SMTP email override (future RBAC readiness)")
+    senderPassword: Optional[str] = Field(default="", description="Optional per-user sender SMTP password/app-password override (future RBAC readiness)")
+    replyToEmail: Optional[str] = Field(default="", description="Optional per-user Reply-To email override")
+
+class ExecuteApplyResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: str = Field(default="fallback_ready", description="'sent' or 'fallback_ready'")
+    sentFrom: str = Field(default="", description="Sender email address used or configured")
+    sentTo: str = Field(default="", description="Recipient email address")
+    attachedFileName: str = Field(default="", description="Filename of attached or generated CV PDF")
+    sentAt: str = Field(default="", description="ISO 8601 dispatch timestamp")
+    message: str = Field(default="", description="Human-readable dispatch status message")
+    generatedPdfBase64: str = Field(default="", description="Base64 encoded PDF CV when returned for fallback download")

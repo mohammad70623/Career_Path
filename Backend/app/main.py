@@ -22,7 +22,11 @@ from app.schemas import (
     LiveJobsSearchRequest,
     LiveJobsSearchResponse,
     RoadmapGenerateRequest,
-    RoadmapGenerateResponse
+    RoadmapGenerateResponse,
+    SmartApplyAnalyzeRequest,
+    SmartApplyAnalyzeResponse,
+    ExecuteApplyRequest,
+    ExecuteApplyResponse
 )
 from app.services.cv_parser import (
     extract_text_from_file,
@@ -35,6 +39,7 @@ from app.services.career_recommender import predict_career_paths
 from app.services.fraud_detector import evaluate_job_fraud
 from app.services.job_search_service import fetch_and_verify_live_jobs
 from app.services.skill_gap_service import generate_role_roadmap
+from app.services.apply_service import analyze_and_draft_application, send_application_email
 
 app = FastAPI(
     title="NextJob AI Career Engine",
@@ -213,6 +218,34 @@ async def generate_roadmap_endpoint(req: RoadmapGenerateRequest):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error generating skill gap roadmap: {str(e)}"
+        )
+
+@app.post("/api/jobs/smart-apply/analyze", response_model=SmartApplyAnalyzeResponse)
+async def smart_apply_analyze_endpoint(req: SmartApplyAnalyzeRequest):
+    """
+    HITL Smart Application Analyzer: detects Direct Email vs. Career Portal mode,
+    extracts HR emails, and drafts a tailored email, formal cover letter, and portal Q&A.
+    """
+    try:
+        return await analyze_and_draft_application(req)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error analyzing application requirements: {str(e)}"
+        )
+
+@app.post("/api/jobs/smart-apply/send", response_model=ExecuteApplyResponse)
+async def smart_apply_send_endpoint(req: ExecuteApplyRequest):
+    """
+    HITL Smart Application Dispatch: attaches uploaded or fpdf2-generated CV PDF
+    and sends via per-user/RBAC or environment SMTP credentials, with graceful fallback.
+    """
+    try:
+        return await send_application_email(req)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error executing smart application dispatch: {str(e)}"
         )
 
 if __name__ == "__main__":

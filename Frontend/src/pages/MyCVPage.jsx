@@ -92,6 +92,7 @@ export const MyCVPage = () => {
     setCvData,
     uploadedFile,
     setUploadedFile,
+    setUploadedCvPdf,
     selectedCountry,
     selectedRegion,
     cvAnalysis,
@@ -410,6 +411,19 @@ export const MyCVPage = () => {
     setUploadedFileName(file.name);
     setIsUploading(true);
     setUploadStep('Extracting file and connecting to FastAPI...');
+
+    // Convert uploaded PDF to Base64 in CareerContext for automatic Smart Apply attachment
+    if (fileName.endsWith('.pdf')) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string' && setUploadedCvPdf) {
+          setUploadedCvPdf(reader.result, file.name);
+        }
+      };
+      reader.readAsDataURL(file);
+    } else if (setUploadedCvPdf) {
+      setUploadedCvPdf('', '');
+    }
 
     try {
       setUploadStep('OpenAI GPT-4o-mini structuring career & academic hierarchy...');

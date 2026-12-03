@@ -259,7 +259,62 @@ export const CareerProvider = ({ children }) => {
   const [jobFilters, setJobFilters] = useState(initialJobFilters);
   const [selectedJob, setSelectedJob] = useState(null);
   const [roadmapSteps, setRoadmapSteps] = useState([]);
-  const [applicationDrafts, setApplicationDrafts] = useState([]);
+
+  // Uploaded PDF CV Base64 & filename persistence for automatic Smart Apply attachment
+  const [cvPdfBase64, setCvPdfBase64] = useState(() => {
+    try {
+      return localStorage.getItem('nextjob_cv_pdf_base64') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [cvPdfName, setCvPdfName] = useState(() => {
+    try {
+      return localStorage.getItem('nextjob_cv_pdf_name') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const setUploadedCvPdf = (base64Str = '', fileName = '') => {
+    const cleanB64 = typeof base64Str === 'string' ? base64Str : '';
+    const cleanName = typeof fileName === 'string' ? fileName : '';
+    setCvPdfBase64(cleanB64);
+    setCvPdfName(cleanName);
+    try {
+      if (cleanB64 && cleanB64.length < 2.5 * 1024 * 1024) {
+        localStorage.setItem('nextjob_cv_pdf_base64', cleanB64);
+        localStorage.setItem('nextjob_cv_pdf_name', cleanName);
+      } else {
+        localStorage.removeItem('nextjob_cv_pdf_base64');
+        if (!cleanB64) {
+          localStorage.removeItem('nextjob_cv_pdf_name');
+        } else {
+          localStorage.setItem('nextjob_cv_pdf_name', cleanName);
+        }
+      }
+    } catch (err) {
+      console.warn('[CareerContext] PDF localStorage quota notice:', err);
+    }
+  };
+
+  // Autonomous HITL Smart Applications Tracker (persisted in localStorage)
+  const [applications, setApplications] = useState(() => {
+    try {
+      const saved = localStorage.getItem('nextjob_applications');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const persistApplications = (list) => {
+    try {
+      localStorage.setItem('nextjob_applications', JSON.stringify(list));
+    } catch (err) {
+      console.warn('[CareerContext] Failed to persist applications:', err);
+    }
+  };
 
   // Live Jobs & Custom ML Scam Guard States
   const mlModelInfo = {
@@ -343,36 +398,88 @@ export const CareerProvider = ({ children }) => {
     });
   };
 
+  // Log or update a Smart Apply or manual job application in CareerContext + localStorage
+  const addApplication = (entry) => {
+    if (!entry) return null;
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: entry.id || `app-${Date.now()}`,
+      jobId: entry.jobId || entry.id || `job-${Date.now()}`,
+      title: entry.title || 'Target Role',
+      company: entry.company || 'Employer',
+      location: entry.location || '',
+      salary: entry.salary || '',
+      method: entry.method || 'portal', // 'email' | 'portal' | 'saved'
+      status: entry.status || 'Applied • Portal',
+      appliedAt: entry.appliedAt || nowIso,
+      appliedDate: entry.appliedDate || nowIso.split('T')[0],
+      sentTo: entry.sentTo || '',
+      sentFrom: entry.sentFrom || '',
+      attachedFileName: entry.attachedFileName || cvPdfName || '',
+      applyUrl: entry.applyUrl || '',
+      source: entry.source || 'Live Jobs',
+      matchScore: entry.matchScore || 85,
+      subject: entry.subject || '',
+      emailBody: entry.emailBody || '',
+      coverLetter: entry.coverLetter || ''
+    };
+
+    setApplications((prev) => {
+      const existingIdx = prev.findIndex(
+        (a) =>
+          (record.jobId && a.jobId === record.jobId) ||
+          (a.title?.toLowerCase() === record.title?.toLowerCase() &&
+            a.company?.toLowerCase() === record.company?.toLowerCase())
+      );
+      let next;
+      if (existingIdx >= 0) {
+        next = [...prev];
+        next[existingIdx] = { ...next[existingIdx], ...record, id: next[existingIdx].id };
+      } else {
+        next = [record, ...prev];
+      }
+      persistApplications(next);
+      return next;
+    });
+    return record;
+  };
+
+  const updateApplicationStatus = (id, status) => {
+    if (!id || !status) return;
+    setApplications((prev) => {
+      const next = prev.map((app) => (app.id === id ? { ...app, status } : app));
+      persistApplications(next);
+      return next;
+    });
+  };
+
   // Save a job directly into the Applications Tracker
   const saveJobToApplications = (job) => {
-    if (!job) return;
-    const alreadySaved = applicationDrafts.some(
+    if (!job) return false;
+    const alreadySaved = applications.some(
       (app) => app.jobId === job.id || (app.title === job.title && app.company === job.company)
     );
     if (alreadySaved) {
       return false;
     }
 
-    const newApp = {
-      id: `app-${Date.now()}`,
+    addApplication({
       jobId: job.id,
       title: job.title,
       company: job.company,
       location: job.location,
       salary: job.salary,
+      method: 'saved',
       status: 'Draft',
-      appliedDate: new Date().toISOString().split('T')[0],
       source: job.source || 'Live Jobs',
       applyUrl: job.applyUrl || '',
       matchScore: job.cvMatchScore || 85
-    };
-
-    setApplicationDrafts((prev) => [newApp, ...prev]);
+    });
     return true;
   };
 
   const isJobSaved = (jobId) => {
-    return applicationDrafts.some((app) => app.jobId === jobId);
+    return applications.some((app) => app.jobId === jobId);
   };
 
   // Add a newly verified fraud scan result & sync telemetry to localStorage
@@ -551,6 +658,7 @@ export const CareerProvider = ({ children }) => {
   const resetCvData = () => {
     setCvData(initialCvData);
     setUploadedFile(null);
+    setUploadedCvPdf('', '');
     setCvAnalysis(null);
     setCareerTrajectories(null);
     setCvVersion(Date.now());
@@ -620,10 +728,13 @@ export const CareerProvider = ({ children }) => {
     setCvVersion,
     invalidateCvCaches,
 
-    // Uploaded Original Document State
+    // Uploaded Original Document & Base64 PDF State
     uploadedFile,
     setUploadedFile: handleSetUploadedFile,
     rawSetUploadedFile: setUploadedFile,
+    cvPdfBase64,
+    cvPdfName,
+    setUploadedCvPdf,
 
     // Dynamic Career Trajectories (with careerPaths alias)
     careerTrajectories,
@@ -690,9 +801,13 @@ export const CareerProvider = ({ children }) => {
     isJobSaved,
     addFraudScanResult,
 
-    // Application & Cover letter drafts
-    applicationDrafts,
-    setApplicationDrafts
+    // Autonomous HITL Applications Tracker
+    applications,
+    setApplications,
+    addApplication,
+    updateApplicationStatus,
+    applicationDrafts: applications,
+    setApplicationDrafts: setApplications
   };
 
   return (

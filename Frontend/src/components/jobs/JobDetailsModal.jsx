@@ -18,12 +18,13 @@ import {
   Briefcase,
   Share2,
   Globe,
-  Copy
+  Copy,
+  Zap
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../../context/CareerContext';
 
-export const JobDetailsModal = ({ job, isOpen, onClose }) => {
+export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
   const { saveJobToApplications, isJobSaved } = useCareer();
   const [showScamWarning, setShowScamWarning] = useState(false);
 
@@ -436,7 +437,7 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
             )}
           </button>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
             <button
               type="button"
               onClick={onClose}
@@ -448,14 +449,25 @@ export const JobDetailsModal = ({ job, isOpen, onClose }) => {
             <button
               type="button"
               onClick={handleApplyClick}
-              className={`btn btn-sm rounded-xl px-5 h-9 font-semibold gap-2 shadow-xs transition-all w-full sm:w-auto ${
+              className={`btn btn-sm rounded-xl px-4 h-9 font-semibold gap-2 transition-all w-full sm:w-auto ${
                 isScam
                   ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                  : 'bg-gray-900 hover:bg-black text-white'
+                  : 'btn-outline border-gray-300 text-gray-800 hover:bg-gray-100'
               }`}
             >
-              <span>{isScam ? 'Scam Alert • Review Risks' : 'Apply at Original Source ↗'}</span>
+              <span>{isScam ? 'High Scam Risk • Review Risks' : 'Apply at Original Source ↗'}</span>
             </button>
+
+            {!isScam && onSmartApply && (
+              <button
+                type="button"
+                onClick={() => onSmartApply(job)}
+                className="btn btn-sm rounded-xl px-5 h-9 font-semibold gap-2 shadow-xs transition-all w-full sm:w-auto bg-gray-900 hover:bg-black text-white"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                <span>⚡ Smart Apply</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

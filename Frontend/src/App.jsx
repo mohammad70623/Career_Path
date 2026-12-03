@@ -23,6 +23,7 @@ import { MyCVPage } from './pages/MyCVPage';
 import { CareerPathsPage } from './pages/CareerPathsPage';
 import { LiveJobsPage } from './pages/LiveJobsPage';
 import { SkillGapPage } from './pages/SkillGapPage';
+import { ApplicationsPage } from './pages/ApplicationsPage';
 
 /**
  * Reusable luxury-styled placeholder view for testing routing & theme foundation.
@@ -270,7 +271,7 @@ export function App() {
               <Route path="/career-paths" element={<CareerPathsPage />} />
               <Route path="/jobs" element={<LiveJobsPage />} />
               <Route path="/skill-gap" element={<SkillGapPage />} />
-              <Route path="/applications" element={<ApplicationsView />} />
+              <Route path="/applications" element={<ApplicationsPage />} />
               <Route path="/interview" element={<InterviewView />} />
               <Route path="/radar-progress" element={<RadarProgressView />} />
               {/* Fallback to Dashboard */}

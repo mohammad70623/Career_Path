@@ -1909,6 +1909,101 @@ export const generateSkillGapRoadmap = async (cvData, targetPath = {}, jobFilter
   }
 };
 
+/**
+ * HITL Smart Job Application: Analyzes job circular for Direct Email vs. Career Portal mode
+ * and drafts tailored email, formal 3-paragraph cover letter, and portal Q&A.
+ */
+export const analyzeSmartApply = async (cvData, job, uploadedFile = null) => {
+  try {
+    const payloadCv = serializeCVForBackend(cvData, uploadedFile);
+    const response = await apiClient.post('/api/jobs/smart-apply/analyze', {
+      cv: payloadCv,
+      job: job || {}
+    });
+    if (response.data) {
+      return response.data;
+    }
+  } catch (error) {
+    console.warn('[API] /api/jobs/smart-apply/analyze fallback triggered:', error.message);
+  }
+
+  // Deterministic client fallback if backend is offline (strictly Top 5 job-relevant skills)
+  const jobBlob = `${job?.title || ''} ${job?.description || ''}`.toLowerCase();
+  const rawSkills = (Array.isArray(cvData?.skills)
+    ? cvData.skills
+    : (cvData?.skills || '').split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const matched = rawSkills.filter((s) => jobBlob.includes(s.toLowerCase()));
+  const remaining = rawSkills.filter((s) => !matched.includes(s));
+  const topSkills = [...matched, ...remaining].slice(0, 5);
+  const skillsStr = topSkills.length > 0 ? topSkills.join(', ') : 'relevant engineering competencies';
+
+  const rawComp = (job?.company || '').trim();
+  const cleanCompany = (!rawComp || rawComp.endsWith('...') || rawComp.length <= 2)
+    ? 'your engineering team'
+    : rawComp;
+  const companyGreeting = cleanCompany === 'your engineering team'
+    ? 'Dear Hiring Team,'
+    : `Dear Hiring Team at ${cleanCompany},`;
+
+  return {
+    applicationMode,
+    detectedEmail,
+    portalPlatform: applicationMode === 'email' ? 'Direct Email' : (job?.sourcePlatform || job?.source || 'Company Career Portal'),
+    subject: `Application for ${roleTitle} – ${fullName}`,
+    emailBody: `${companyGreeting}\n\nI am applying for the ${roleTitle} role at ${cleanCompany}, bringing practical software engineering experience and relevant academic preparation.\n\n- Core Fit: Hands-on proficiency in ${skillsStr}.\n- Delivery: Track record shipping reliable, testable services aligned with your team's stack.\n\nMy CV PDF is attached for your review, and I would welcome a conversation.\n\nBest regards,\n${fullName}`,
+    coverLetter: `Dear Hiring Manager,\n\nI am writing to apply for the ${roleTitle} position at ${cleanCompany}. With focused experience in ${skillsStr}, I am confident in my ability to contribute quickly to your upcoming deliverables.\n\nAcross my recent projects and engineering work, I have prioritized clean architecture, automated validation, and measurable reliability gains.\n\nThank you for your consideration. My CV is attached, and I look forward to speaking with your team.\n\nSincerely,\n${fullName}`,
+    portalFormAnswers: [
+      {
+        question: `Why are you a strong fit for the ${roleTitle} role?`,
+        answer: `My hands-on experience in ${topSkills.slice(0, 4).join(', ')} directly matches the technical requirements of this opening. I focus on delivering maintainable, production-ready work quickly.`
+      },
+      {
+        question: 'What is your availability to join?',
+        answer: 'Available promptly (immediate to 2 weeks notice) for interviews and onboarding.'
+      }
+    ],
+    alignmentHighlights: topSkills
+  };
+};
+
+/**
+ * HITL Smart Job Application Dispatch: Sends approved email with CV PDF attachment
+ * via per-user/RBAC or backend SMTP credentials, or returns fallback_ready with generated PDF.
+ */
+export const executeSmartApplySend = async ({
+  toEmail,
+  subject,
+  emailBody,
+  coverLetter = '',
+  cvData,
+  uploadedFile = null,
+  cvPdfBase64 = '',
+  cvFileName = '',
+  job = {},
+  senderEmail = '',
+  senderPassword = '',
+  replyToEmail = ''
+}) => {
+  const payloadCv = serializeCVForBackend(cvData, uploadedFile);
+  const response = await apiClient.post('/api/jobs/smart-apply/send', {
+    toEmail: toEmail || '',
+    subject: subject || '',
+    emailBody: emailBody || '',
+    coverLetter: coverLetter || '',
+    cv: payloadCv,
+    cvPdfBase64: cvPdfBase64 || '',
+    cvFileName: cvFileName || '',
+    jobTitle: job?.title || '',
+    company: job?.company || '',
+    senderEmail: senderEmail || '',
+    senderPassword: senderPassword || '',
+    replyToEmail: replyToEmail || ''
+  });
+  return response.data;
+};
+
 export default {
   checkBackendHealth,
   parseCVFile,
@@ -1925,5 +2020,7 @@ export default {
   runClientJobFraudMLAudit,
   generateClientLiveJobsWithGuard,
   generateClientSkillGapRoadmap,
+  analyzeSmartApply,
+  executeSmartApplySend,
   generateSkillGapRoadmap
 };
