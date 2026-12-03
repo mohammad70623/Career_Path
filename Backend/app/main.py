@@ -26,7 +26,9 @@ from app.schemas import (
     SmartApplyAnalyzeRequest,
     SmartApplyAnalyzeResponse,
     ExecuteApplyRequest,
-    ExecuteApplyResponse
+    ExecuteApplyResponse,
+    PortalAutofillRequest,
+    PortalAutofillResponse
 )
 from app.services.cv_parser import (
     extract_text_from_file,
@@ -40,6 +42,7 @@ from app.services.fraud_detector import evaluate_job_fraud
 from app.services.job_search_service import fetch_and_verify_live_jobs
 from app.services.skill_gap_service import generate_role_roadmap
 from app.services.apply_service import analyze_and_draft_application, send_application_email
+from app.services.portal_autofill_service import autofill_portal_form
 
 app = FastAPI(
     title="NextJob AI Career Engine",
@@ -246,6 +249,20 @@ async def smart_apply_send_endpoint(req: ExecuteApplyRequest):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error executing smart application dispatch: {str(e)}"
+        )
+
+@app.post("/api/jobs/smart-apply/portal-autofill", response_model=PortalAutofillResponse)
+async def smart_apply_portal_autofill_endpoint(req: PortalAutofillRequest):
+    """
+    Playwright HITL Portal Auto-Filler: launches a visible Chromium window at the job portal,
+    populates candidate contact info, cover letter, and CV PDF upload, and waits for manual Submit.
+    """
+    try:
+        return await autofill_portal_form(req)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error launching portal auto-filler: {str(e)}"
         )
 
 if __name__ == "__main__":

@@ -661,3 +661,18 @@ class ExecuteApplyResponse(BaseModel):
     sentAt: str = Field(default="", description="ISO 8601 dispatch timestamp")
     message: str = Field(default="", description="Human-readable dispatch status message")
     generatedPdfBase64: str = Field(default="", description="Base64 encoded PDF CV when returned for fallback download")
+
+class PortalAutofillRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    applyUrl: Optional[str] = Field(default="", description="Direct URL of the career portal application form")
+    cv: CVProfile
+    coverLetter: Optional[str] = Field(default="", description="Tailored cover letter text to populate textarea fields")
+    cvPdfBase64: Optional[str] = Field(default="", description="Base64 encoded uploaded CV PDF if available")
+    cvFileName: Optional[str] = Field(default="", description="Original uploaded CV PDF filename")
+
+class PortalAutofillResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    status: str = Field(default="unavailable", description="'browser_opened', 'social_post_opened', 'open_in_user_browser', 'unavailable', or 'error'")
+    filledFields: List[str] = Field(default_factory=list, description="Human-readable list of fields populated in the browser")
+    attachedCv: bool = Field(default=False, description="True if a CV PDF file input was located and attached")
+    message: str = Field(default="", description="Human-readable summary of browser auto-fill state")

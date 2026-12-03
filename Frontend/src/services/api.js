@@ -2004,6 +2004,29 @@ export const executeSmartApplySend = async ({
   return response.data;
 };
 
+/**
+ * HITL Playwright Portal Auto-Filler: launches visible Chromium on backend and populates
+ * portal inputs + attaches CV PDF, leaving the browser open for manual inspection & Submit.
+ */
+export const triggerPortalAutofill = async ({
+  applyUrl,
+  cvData,
+  uploadedFile = null,
+  coverLetter = '',
+  cvPdfBase64 = '',
+  cvFileName = ''
+}) => {
+  const payloadCv = serializeCVForBackend(cvData, uploadedFile);
+  const response = await apiClient.post('/api/jobs/smart-apply/portal-autofill', {
+    applyUrl: applyUrl || '',
+    cv: payloadCv,
+    coverLetter: coverLetter || '',
+    cvPdfBase64: cvPdfBase64 || '',
+    cvFileName: cvFileName || ''
+  });
+  return response.data;
+};
+
 export default {
   checkBackendHealth,
   parseCVFile,
@@ -2022,5 +2045,6 @@ export default {
   generateClientSkillGapRoadmap,
   analyzeSmartApply,
   executeSmartApplySend,
+  triggerPortalAutofill,
   generateSkillGapRoadmap
 };

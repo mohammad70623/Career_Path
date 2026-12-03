@@ -19,7 +19,11 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../../context/CareerContext';
-import { analyzeSmartApply, executeSmartApplySend } from '../../services/api';
+import {
+  analyzeSmartApply,
+  executeSmartApplySend,
+  triggerPortalAutofill
+} from '../../services/api';
 
 const ANALYSIS_STEPS = [
   'Analyzing circular requirements',
@@ -91,9 +95,11 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
   const [portalAnswers, setPortalAnswers] = useState([]);
   const [alignmentHighlights, setAlignmentHighlights] = useState([]);
 
-  // Dispatch state
+  // Dispatch & Playwright Auto-Fill states
   const [isSending, setIsSending] = useState(false);
   const [dispatchResult, setDispatchResult] = useState(null);
+  const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const [autofillResult, setAutofillResult] = useState(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -115,6 +121,7 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
     if (!isOpen || !job) return;
     let active = true;
     setDispatchResult(null);
+    setAutofillResult(null);
     setApiErrorBanner('');
     setIsAnalyzing(true);
     setStepIndex(0);
@@ -327,6 +334,112 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
     });
     toast.success(`Logged "${job.title}" as Applied • Portal in Applications!`, { icon: '✅' });
     onClose?.();
+  };
+
+  const handleOneClickCopyAndOpen = async ({ autoTriggered = false } = {}) => {
+    try {
+      if (coverLetter) {
+        navigator.clipboard?.writeText(coverLetter);
+      }
+      await handleDownloadAttachedPdf();
+      if (job.applyUrl) {
+        window.open(job.applyUrl, '_blank', 'noopener,noreferrer');
+      }
+      addApplication?.({
+        jobId: job.id,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        salary: job.salary,
+        method: 'portal',
+        status: 'Applied • Portal',
+        appliedAt: new Date().toISOString(),
+        sentTo: job.domainHostname || job.company,
+        attachedFileName: activePdfLabel,
+        applyUrl: job.applyUrl || '',
+        source: portalPlatform || job.sourcePlatform || 'Career Portal',
+        matchScore: job.cvMatchScore || 85,
+        subject,
+        emailBody,
+        coverLetter
+      });
+      toast.success(
+        autoTriggered
+          ? 'Cover letter copied, CV PDF downloaded, and portal opened in your browser!'
+          : 'Cover letter copied, CV PDF downloaded, portal opened & logged as Applied • Portal!',
+        { icon: '⚡', duration: 4500 }
+      );
+    } catch (err) {
+      toast.error(`Fallback portal open notice: ${formatApiError(err)}`);
+    }
+  };
+
+  const handleAutoFillPortal = async () => {
+    if (!job.applyUrl) {
+      toast.error('No direct portal URL available on this listing.');
+      return;
+    }
+
+    setIsAutoFilling(true);
+    setAutofillResult(null);
+    const toastId = toast.loading('Launching HITL Chromium browser & auto-filling portal form...', {
+      id: 'portal-autofill'
+    });
+
+    try {
+      const res = await triggerPortalAutofill({
+        applyUrl: job.applyUrl,
+        cvData,
+        uploadedFile,
+        coverLetter,
+        cvPdfBase64,
+        cvFileName: activePdfLabel
+      });
+
+      setAutofillResult(res);
+
+      if (res?.status === 'browser_opened') {
+        const filledLabel = (res.filledFields || []).length > 0
+          ? res.filledFields.join(', ')
+          : 'Browser opened';
+        toast.success(
+          `Portal opened! Auto-filled: ${filledLabel}${res.attachedCv ? ' (CV PDF attached)' : ''}`,
+          { id: toastId, duration: 6000 }
+        );
+      } else if (res?.status === 'social_post_opened') {
+        if (coverLetter) {
+          navigator.clipboard?.writeText(coverLetter);
+        }
+        await handleDownloadAttachedPdf();
+        toast.success(
+          res.message || 'Job announcement opened. Cover Letter copied and CV PDF downloaded!',
+          { id: toastId, icon: '📌', duration: 6000 }
+        );
+      } else if (res?.status === 'open_in_user_browser') {
+        toast(res.message || 'Opening directly in your main browser with Cover Letter copied & CV PDF ready...', {
+          id: toastId,
+          icon: '🌐',
+          duration: 5000
+        });
+        await handleOneClickCopyAndOpen({ autoTriggered: true });
+      } else {
+        toast('Playwright Chromium unavailable — switching to 1-Click Copy & Open Portal!', {
+          id: toastId,
+          icon: '⚡',
+          duration: 4000
+        });
+        await handleOneClickCopyAndOpen({ autoTriggered: true });
+      }
+    } catch (error) {
+      toast('Browser auto-fill unavailable — switching to 1-Click Copy & Open Portal!', {
+        id: toastId,
+        icon: '⚡',
+        duration: 4000
+      });
+      await handleOneClickCopyAndOpen({ autoTriggered: true });
+    } finally {
+      setIsAutoFilling(false);
+    }
   };
 
   return (
@@ -718,39 +831,98 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
                     </div>
                   )}
 
-                  {/* Portal Action Buttons */}
-                  <div className="bg-white border border-gray-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-                    <div className="flex items-center gap-2 flex-wrap">
+                  {/* Playwright HITL Auto-Fill Status Banner */}
+                  {(autofillResult?.status === 'browser_opened' || autofillResult?.status === 'social_post_opened') && (
+                    <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 space-y-2.5 text-xs text-emerald-950 shadow-2xs">
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 font-bold text-emerald-900">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>
+                              {autofillResult.status === 'social_post_opened'
+                                ? 'Social Job Post Opened — Cover Letter Copied & CV PDF Downloaded'
+                                : 'Google Chrome Opened for Human-in-the-Loop Review'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-emerald-800 leading-relaxed">
+                            {autofillResult.message}
+                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                            {(autofillResult.filledFields || []).map((f, fIdx) => (
+                              <span key={fIdx} className="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-[10px] font-semibold text-emerald-800">
+                                ✓ {f}
+                              </span>
+                            ))}
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                              autofillResult.attachedCv
+                                ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                                : 'bg-amber-50 border-amber-200 text-amber-800'
+                            }`}>
+                              {autofillResult.attachedCv ? `📎 ${activePdfLabel} Attached` : `📎 ${activePdfLabel} Ready`}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleMarkPortalSubmitted}
+                          className="btn btn-sm bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl px-4 font-semibold gap-1.5 text-xs shrink-0"
+                        >
+                          <ClipboardCheck className="w-4 h-4" />
+                          <span>Confirm Once Submitted in Browser</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Portal Action Buttons (Primary HITL Auto-Fill + Secondary 1-Click Fallback) */}
+                  <div className="bg-white border border-gray-200 rounded-2xl p-4 space-y-3 shadow-2xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={handleAutoFillPortal}
+                        disabled={isAutoFilling || !job.applyUrl}
+                        className="btn btn-sm bg-gray-900 hover:bg-black text-white rounded-xl h-10 font-semibold gap-2 text-xs shadow-xs w-full"
+                      >
+                        {isAutoFilling ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                            <span>Auto-Filling Portal Form...</span>
+                          </>
+                        ) : (
+                          <span>🤖 Auto-Fill Portal Form (HITL)</span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOneClickCopyAndOpen({ autoTriggered: false })}
+                        className="btn btn-sm btn-outline border-gray-300 text-gray-800 hover:bg-gray-100 rounded-xl h-10 font-semibold gap-2 text-xs w-full"
+                      >
+                        <span>⚡ 1-Click Copy Cover Letter &amp; Open Link</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100">
                       <button
                         type="button"
                         onClick={handleDownloadAttachedPdf}
-                        className="btn btn-sm btn-outline border-gray-300 text-gray-800 hover:bg-gray-100 rounded-xl gap-1.5 text-xs font-semibold"
+                        className="btn btn-xs btn-ghost text-gray-600 hover:text-gray-900 gap-1.5 text-[11px] font-semibold"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download Attached CV PDF</span>
+                        <span>Download Attached CV PDF ({activePdfLabel})</span>
                       </button>
 
-                      {job.applyUrl && (
-                        <a
-                          href={job.applyUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn-sm btn-outline border-gray-300 text-gray-800 hover:bg-gray-100 rounded-xl gap-1.5 text-xs font-semibold"
-                        >
-                          <span>Open Official Portal Form ↗</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleMarkPortalSubmitted}
+                        className="btn btn-xs btn-outline border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-lg px-3 font-semibold gap-1 text-[11px]"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Confirm Once Submitted in Browser</span>
+                      </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={handleMarkPortalSubmitted}
-                      className="btn btn-sm bg-gray-900 hover:bg-black text-white rounded-xl px-4 font-semibold gap-1.5 text-xs"
-                    >
-                      <ClipboardCheck className="w-4 h-4 text-emerald-400" />
-                      <span>Mark Portal Application Submitted</span>
-                    </button>
                   </div>
                 </div>
               )}
