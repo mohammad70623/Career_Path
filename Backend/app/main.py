@@ -279,16 +279,20 @@ async def register_endpoint(req: RegisterRequest, db: Session = Depends(get_db))
     user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
     user.otp_attempts = 0
     user.otp_last_sent_at = now
+
+    try:
+        await asyncio.to_thread(send_otp_email, clean_email, clean_name, otp, "register")
+    except Exception:
+        db.rollback()
+        raise
+
     db.commit()
     db.refresh(user)
-
-    dispatch = await asyncio.to_thread(send_otp_email, clean_email, clean_name, otp, "register")
     return {
         "requiresOtp": True,
         "purpose": "register",
         "email": clean_email,
         "message": "Verification code sent to your email.",
-        "devNotice": dispatch.get("dev_notice", ""),
     }
 
 
@@ -324,15 +328,19 @@ async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
         user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
         user.otp_attempts = 0
         user.otp_last_sent_at = now
-        db.commit()
 
-        dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "register")
+        try:
+            await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "register")
+        except Exception:
+            db.rollback()
+            raise
+
+        db.commit()
         return {
             "requiresOtp": True,
             "purpose": "register",
             "email": user.email,
             "message": "Your email is not verified yet. Enter the 6-digit code sent to your email.",
-            "devNotice": dispatch.get("dev_notice", ""),
         }
 
     # Check 7-day Trusted Device Session
@@ -367,15 +375,19 @@ async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
     user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
     user.otp_attempts = 0
     user.otp_last_sent_at = now
-    db.commit()
 
-    dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "login")
+    try:
+        await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "login")
+    except Exception:
+        db.rollback()
+        raise
+
+    db.commit()
     return {
         "requiresOtp": True,
         "purpose": "login",
         "email": user.email,
         "message": "New session detected. Enter the 6-digit code sent to your email.",
-        "devNotice": dispatch.get("dev_notice", ""),
     }
 
 
@@ -515,15 +527,19 @@ async def resend_otp_endpoint(req: ResendOtpRequest, db: Session = Depends(get_d
     user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
     user.otp_attempts = 0
     user.otp_last_sent_at = now
-    db.commit()
 
-    dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, resolved_purpose)
+    try:
+        await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, resolved_purpose)
+    except Exception:
+        db.rollback()
+        raise
+
+    db.commit()
     return {
         "requiresOtp": True,
         "purpose": resolved_purpose,
         "email": user.email,
         "message": "A fresh 6-digit verification code has been sent to your email.",
-        "devNotice": dispatch.get("dev_notice", ""),
     }
 
 

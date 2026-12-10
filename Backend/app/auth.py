@@ -8,10 +8,11 @@ import hashlib
 import os
 import secrets
 import smtplib
+import ssl
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
@@ -212,16 +213,67 @@ def get_optional_current_user(
         return None
 
 
-def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -> Dict[str, Any]:
+def resolve_smtp_env_config() -> Tuple[str, int, str, str]:
     """
-    Send a clean, branded HTML + plain-text 6-digit OTP email via .env SMTP credentials.
-    If SMTP credentials are absent or unreachable in local dev, logs the OTP clearly to console
-    and returns a helpful dev notice so testing never stalls.
+    Resolve SMTP host, port, username, and password from environment variables,
+    supporting both SMTP_* and GMAIL_* naming conventions.
     """
     smtp_host = (os.getenv("SMTP_HOST") or "smtp.gmail.com").strip() or "smtp.gmail.com"
-    smtp_port = int(os.getenv("SMTP_PORT") or 587)
-    smtp_user = (os.getenv("SMTP_USER") or "").strip()
-    smtp_pass = (os.getenv("SMTP_PASSWORD") or "").strip()
+    smtp_port = int((os.getenv("SMTP_PORT") or "587").strip() or 587)
+    smtp_user = (
+        os.getenv("SMTP_USER")
+        or os.getenv("GMAIL_USER")
+        or os.getenv("SMTP_EMAIL")
+        or ""
+    ).strip()
+    smtp_password = (
+        os.getenv("SMTP_PASSWORD")
+        or os.getenv("GMAIL_APP_PASSWORD")
+        or os.getenv("GMAIL_PASSWORD")
+        or ""
+    ).replace(" ", "").strip()
+    return smtp_host, smtp_port, smtp_user, smtp_password
+
+
+def dispatch_smtp_message(
+    smtp_host: str,
+    smtp_port: int,
+    smtp_user: str,
+    smtp_password: str,
+    msg: EmailMessage,
+) -> None:
+    """
+    Send an EmailMessage using an explicit SSL context for Gmail / standard SMTP:
+    - Port 465: implicit TLS via smtplib.SMTP_SSL
+    - Other ports (default 587): STARTTLS handshake via smtplib.SMTP
+    """
+    context = ssl.create_default_context()
+    if int(smtp_port) == 465:
+        with smtplib.SMTP_SSL(smtp_host, 465, context=context, timeout=20) as server:
+            server.ehlo()
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_host, int(smtp_port), timeout=20) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+
+
+def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -> Dict[str, Any]:
+    """
+    Send a clean, branded HTML + plain-text 6-digit OTP email via Gmail / SMTP.
+    Raises HTTPException(502) if credentials are missing or SMTP delivery fails.
+    """
+    smtp_host, smtp_port, smtp_user, smtp_password = resolve_smtp_env_config()
+
+    if not smtp_user or not smtp_password:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to send verification email: SMTP credentials are not configured.",
+        )
 
     safe_name = (full_name or "there").strip()
     action_label = "Verify your NextJob AI account" if purpose == "register" else "Sign in to NextJob AI"
@@ -276,37 +328,18 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -
 </body>
 </html>"""
 
-    if not smtp_user or not smtp_pass:
-        print(
-            f"\n[NextJob Auth OTP] SMTP credentials not configured. "
-            f"Purpose={purpose} | To={to_email} | OTP={otp_code} (expires in {OTP_EXPIRE_MINUTES}m)\n"
-        )
-        return {
-            "sent": False,
-            "dev_notice": "SMTP credentials not configured in .env; OTP logged to backend console.",
-        }
-
     msg = EmailMessage()
-    msg["From"] = f"NextJob AI <{smtp_user}>"
+    msg["From"] = smtp_user if "<" in smtp_user else f"NextJob AI <{smtp_user}>"
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.set_content(plain_body)
     msg.add_alternative(html_body, subtype="html")
 
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-        return {"sent": True, "dev_notice": ""}
+        dispatch_smtp_message(smtp_host, smtp_port, smtp_user, smtp_password, msg)
+        return {"sent": True}
     except Exception as exc:
-        print(
-            f"\n[NextJob Auth OTP Fallback] Failed to send SMTP email ({exc}). "
-            f"Purpose={purpose} | To={to_email} | OTP={otp_code}\n"
-        )
-        return {
-            "sent": False,
-            "dev_notice": f"SMTP dispatch fallback triggered ({exc}); OTP logged to backend console.",
-        }
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Unable to send verification email: {exc}",
+        ) from exc

@@ -14,13 +14,13 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 import os
 import re
-import smtplib
 import socket
 from typing import Dict, List, Tuple
 
 from fpdf import FPDF
 from langchain_openai import ChatOpenAI
 
+from app.auth import dispatch_smtp_message, resolve_smtp_env_config
 from app.schemas import (
     CVProfile,
     ExecuteApplyRequest,
@@ -470,12 +470,7 @@ def _smtp_dispatch_sync(
     smtp_pass: str,
     msg: EmailMessage,
 ) -> None:
-    with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
-        server.ehlo()
-        server.starttls()
-        server.ehlo()
-        server.login(smtp_user, smtp_pass)
-        server.send_message(msg)
+    dispatch_smtp_message(smtp_host, smtp_port, smtp_user, smtp_pass, msg)
 
 
 async def send_application_email(req: ExecuteApplyRequest) -> ExecuteApplyResponse:
@@ -484,10 +479,9 @@ async def send_application_email(req: ExecuteApplyRequest) -> ExecuteApplyRespon
     Accepts dynamic per-user sender credentials (req.senderEmail, req.senderPassword, req.replyToEmail)
     for RBAC readiness, falling back to environment SMTP_USER / SMTP_PASSWORD in single-user mode.
     """
-    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
-    smtp_port = int(os.getenv("SMTP_PORT", "587") or 587)
-    smtp_user = (req.senderEmail or "").strip() or os.getenv("SMTP_USER", "").strip()
-    smtp_pass = (req.senderPassword or "").strip() or os.getenv("SMTP_PASSWORD", "").strip()
+    smtp_host, smtp_port, default_user, default_pass = resolve_smtp_env_config()
+    smtp_user = (req.senderEmail or "").strip() or default_user
+    smtp_pass = (req.senderPassword or "").replace(" ", "").strip() or default_pass
     reply_to = (req.replyToEmail or "").strip() or smtp_user
 
     pdf_bytes, filename = resolve_cv_pdf(req.cv, req.cvPdfBase64, req.cvFileName)
