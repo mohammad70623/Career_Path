@@ -17,7 +17,7 @@ if not hasattr(sklearn.compose._column_transformer, '_RemainderColsList'):
 
 import joblib
 import numpy as np
-import pandas as pd
+from scipy.sparse import hstack
 
 from app.schemas import JobFraudCheckRequest, JobFraudCheckResponse
 
@@ -87,65 +87,95 @@ def _load_custom_ml_guard() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str
     return _cached_artifact, _cached_metadata
 
 
-def _build_features(dataframe: pd.DataFrame) -> pd.DataFrame:
+def _to_number(value: Any, default: float = 0.0) -> float:
+    """Safely coerce a scalar value to a finite float."""
+    if value is None or isinstance(value, bool):
+        return float(int(value)) if isinstance(value, bool) else default
+    try:
+        num = float(value)
+        return num if np.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _build_features(job_row: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Constructs the exact tabular and textual feature representations expected by
+    Constructs the exact tabular and textual feature dictionary expected by
     the custom ColumnTransformer preprocessors in fake_job_models.joblib.
     """
-    d = dataframe.copy()
+    d: Dict[str, Any] = {}
 
-    # Fill missing values and ensure string types
     for col in ["title", "location", "department", "salary_range", "company_profile", "description", "requirements", "benefits"]:
-        if col not in d.columns:
-            d[col] = ""
-        d[col] = d[col].fillna("").astype(str)
+        val = job_row.get(col)
+        d[col] = "" if val is None else str(val)
 
     for col in ["employment_type", "required_experience", "required_education", "industry", "function"]:
-        if col not in d.columns:
-            d[col] = "Unknown"
-        d[col] = d[col].fillna("Unknown").astype(str)
+        val = job_row.get(col)
+        d[col] = "Unknown" if val is None else str(val)
 
     for col in ["telecommuting", "has_company_logo", "has_questions"]:
-        if col not in d.columns:
-            d[col] = 0
-        d[col] = pd.to_numeric(d[col], errors="coerce").fillna(0)
+        d[col] = _to_number(job_row.get(col), 0.0)
 
-    body = d["title"] + " " + d["description"] + " " + d["requirements"] + " " + d["benefits"]
-    d["text_to"] = body.str.lower()
+    body = f"{d['title']} {d['description']} {d['requirements']} {d['benefits']}"
+    d["text_to"] = body.lower()
     d["text_full"] = (
-        d["title"] + " " + d["company_profile"] + " " + d["description"]
-        + " " + d["requirements"] + " " + d["benefits"]
-    ).str.lower()
+        f"{d['title']} {d['company_profile']} {d['description']} "
+        f"{d['requirements']} {d['benefits']}"
+    ).lower()
 
     # Signal features (used in both text_only and full models)
-    headline = d["title"] + " " + d["description"]
-    d["len_text"] = np.log1p(body.str.len())
-    d["word_count"] = np.log1p(body.str.split().str.len())
-    d["exclaim_cnt"] = headline.str.count("!")
-    d["caps_ratio"] = headline.apply(lambda s: sum(c.isupper() for c in s) / max(len(s), 1))
+    headline = f"{d['title']} {d['description']}"
+    d["len_text"] = float(np.log1p(len(body)))
+    d["word_count"] = float(np.log1p(len(body.split())))
+    d["exclaim_cnt"] = headline.count("!")
+    d["caps_ratio"] = sum(1 for c in headline if c.isupper()) / max(len(headline), 1)
 
     # Regex indicators for email, url, phone, money, and suspicious terms
-    d["has_email"] = body.str.contains(r"#EMAIL_|[\w\.-]+@[\w\.-]+", regex=True, case=False).astype(int)
-    d["has_url"] = body.str.contains(r"#URL_|https?://|www\.", regex=True, case=False).astype(int)
-    d["has_phone"] = body.str.contains(r"#PHONE_|\+?\d[\d\-\s()]{7,}\d", regex=True).astype(int)
-    d["has_money"] = body.str.contains(r"[\$£€]\s?\d|\d+\s?(?:usd|dollars|bdt)", regex=True, case=False).astype(int)
-    d["susp_kw_cnt"] = d["text_to"].apply(lambda t: sum(k in t for k in SUSPICIOUS_KEYWORDS))
+    d["has_email"] = int(bool(re.search(r"#EMAIL_|[\w\.-]+@[\w\.-]+", body, flags=re.IGNORECASE)))
+    d["has_url"] = int(bool(re.search(r"#URL_|https?://|www\.", body, flags=re.IGNORECASE)))
+    d["has_phone"] = int(bool(re.search(r"#PHONE_|\+?\d[\d\-\s()]{7,}\d", body)))
+    d["has_money"] = int(bool(re.search(r"[\$£€]\s?\d|\d+\s?(?:usd|dollars|bdt)", body, flags=re.IGNORECASE)))
+    d["susp_kw_cnt"] = sum(1 for k in SUSPICIOUS_KEYWORDS if k in d["text_to"])
 
     # Structured features (used in full model)
-    d["has_salary"] = (d["salary_range"].str.strip().str.len() > 0).astype(int)
-    d["has_company_prof"] = (d["company_profile"].str.strip().str.len() > 0).astype(int)
-    d["has_requirements"] = (d["requirements"].str.strip().str.len() > 0).astype(int)
-    d["has_benefits"] = (d["benefits"].str.strip().str.len() > 0).astype(int)
-    d["has_department"] = (d["department"].str.strip().str.len() > 0).astype(int)
-    d["len_title"] = np.log1p(d["title"].str.len())
-    d["len_desc"] = np.log1p(d["description"].str.len())
-    d["len_req"] = np.log1p(d["requirements"].str.len())
-    d["len_company"] = np.log1p(d["company_profile"].str.len())
+    d["has_salary"] = int(len(d["salary_range"].strip()) > 0)
+    d["has_company_prof"] = int(len(d["company_profile"].strip()) > 0)
+    d["has_requirements"] = int(len(d["requirements"].strip()) > 0)
+    d["has_benefits"] = int(len(d["benefits"].strip()) > 0)
+    d["has_department"] = int(len(d["department"].strip()) > 0)
+    d["len_title"] = float(np.log1p(len(d["title"])))
+    d["len_desc"] = float(np.log1p(len(d["description"])))
+    d["len_req"] = float(np.log1p(len(d["requirements"])))
+    d["len_company"] = float(np.log1p(len(d["company_profile"])))
 
     for col in SIGNAL_NUM + STRUCT_NUM:
-        d[col] = pd.to_numeric(d[col], errors="coerce").fillna(0)
+        d[col] = _to_number(d.get(col), 0.0)
 
     return d
+
+
+def _predict_pipeline_proba(pipeline: Any, features: Dict[str, Any]) -> float:
+    """
+    Executes a fitted sklearn Pipeline(ColumnTransformer, Classifier) using pure-Python
+    feature dictionaries without requiring pandas DataFrames.
+    """
+    preprocessor = pipeline.steps[0][1]
+    classifier = pipeline.steps[-1][1]
+
+    transformed_parts = []
+    for _, transformer, cols in preprocessor.transformers_:
+        if transformer == "drop":
+            continue
+        if isinstance(cols, str):
+            col_input = [features[cols]]
+        else:
+            col_input = [[features[c] for c in cols]]
+
+        part = col_input if transformer == "passthrough" else transformer.transform(col_input)
+        transformed_parts.append(part)
+
+    X_row = hstack(transformed_parts).tocsr() if len(transformed_parts) > 1 else transformed_parts[0]
+    return float(classifier.predict_proba(X_row)[0, 1])
 
 
 def evaluate_job_fraud(job: JobFraudCheckRequest) -> JobFraudCheckResponse:
@@ -269,13 +299,11 @@ def evaluate_job_fraud(job: JobFraudCheckRequest) -> JobFraudCheckResponse:
                     "has_questions": 0
                 }
 
-                df_raw = pd.DataFrame([job_row])
-                df_features = _build_features(df_raw)
-                feature_row = df_features[bundle["columns"]]
+                features = _build_features(job_row)
 
                 # Blended prediction: 0.9 * LR + 0.1 * XGBoost
-                p_lr = float(bundle["lr"].predict_proba(feature_row)[0, 1])
-                p_xgb = float(bundle["xgb"].predict_proba(feature_row)[0, 1])
+                p_lr = _predict_pipeline_proba(bundle["lr"], features)
+                p_xgb = _predict_pipeline_proba(bundle["xgb"], features)
                 blended_prob = float(lr_weight * p_lr + (1.0 - lr_weight) * p_xgb)
 
                 ml_fraud_prob = blended_prob
