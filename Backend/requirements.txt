@@ -5,7 +5,9 @@ certifi==2026.10.23
 charset-normalizer==3.5.2
 click==8.5.1
 cloudpickle==3.1.2
+cryptography
 distro==1.9.0
+email-validator
 fastapi==0.163.0
 flatbuffers==25.12.19
 fpdf2==2.9.0
@@ -35,6 +37,7 @@ opentelemetry-api==1.45.2
 orjson==3.13.0
 packaging==26.3
 pandas==3.1.1
+passlib
 pg8000
 playwright>=1.48.0
 protobuf==7.36.2
@@ -49,6 +52,7 @@ python-dateutil==4.0.0
 python-docx==1.2.0
 python-dotenv==1.2.4
 python-multipart==0.0.33
+PyJWT
 PyYAML==6.0.3
 regex==2026.11.9
 requests==2.34.2

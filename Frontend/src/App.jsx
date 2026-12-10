@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Toaster, toast } from 'react-hot-toast';
 import {
   LayoutDashboard,
@@ -16,14 +16,17 @@ import {
   CheckCircle2
 } from 'lucide-react';
 
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { CareerProvider, useCareer } from './context/CareerContext';
 import { Sidebar } from './components/Sidebar';
+import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { MyCVPage } from './pages/MyCVPage';
 import { CareerPathsPage } from './pages/CareerPathsPage';
 import { LiveJobsPage } from './pages/LiveJobsPage';
 import { SkillGapPage } from './pages/SkillGapPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 /**
  * Reusable luxury-styled placeholder view for testing routing & theme foundation.
@@ -255,17 +258,50 @@ const RadarProgressView = () => (
   />
 );
 
+const ProtectedShell = () => {
+  const { isAuthenticated, isLoadingAuth } = useAuth();
+  const location = useLocation();
+
+  if (isLoadingAuth) {
+    return (
+      <div className="min-h-screen bg-base-200 flex flex-col items-center justify-center gap-3 text-base-content/70">
+        <span className="loading loading-spinner loading-md text-primary" />
+        <p className="text-xs font-semibold uppercase tracking-wider">
+          Verifying secure session...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  return (
+    <div className="flex min-h-screen bg-base-200 text-base-content antialiased">
+      {/* Persistent Left Sidebar */}
+      <Sidebar />
+
+      {/* Spacious Main Area */}
+      <main className="flex-1 bg-base-200 min-h-screen p-8 overflow-y-auto">
+        <Outlet />
+      </main>
+    </div>
+  );
+};
+
 export function App() {
   return (
-    <CareerProvider>
-      <BrowserRouter>
-        <div className="flex min-h-screen bg-base-200 text-base-content antialiased">
-          {/* Persistent Left Sidebar */}
-          <Sidebar />
+    <AuthProvider>
+      <CareerProvider>
+        <BrowserRouter>
+          <Routes>
+            {/* Public Progressive Auth Routes */}
+            <Route path="/login" element={<AuthPage />} />
+            <Route path="/register" element={<AuthPage />} />
 
-          {/* Spacious Main Area */}
-          <main className="flex-1 bg-base-200 min-h-screen p-8 overflow-y-auto">
-            <Routes>
+            {/* Protected Workspace Routes */}
+            <Route element={<ProtectedShell />}>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/my-cv" element={<MyCVPage />} />
               <Route path="/career-paths" element={<CareerPathsPage />} />
@@ -274,28 +310,30 @@ export function App() {
               <Route path="/applications" element={<ApplicationsPage />} />
               <Route path="/interview" element={<InterviewView />} />
               <Route path="/radar-progress" element={<RadarProgressView />} />
-              {/* Fallback to Dashboard */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-        </div>
+              <Route path="/settings" element={<SettingsPage />} />
+            </Route>
 
-        {/* Global Toast Notifications */}
-        <Toaster
-          position="top-right"
-          toastOptions={{
-            duration: 3500,
-            style: {
-              background: '#111827',
-              color: '#FFFFFF',
-              borderRadius: '0.75rem',
-              border: '1px solid #374151',
-              fontSize: '0.875rem'
-            }
-          }}
-        />
-      </BrowserRouter>
-    </CareerProvider>
+            {/* Fallback to Dashboard (redirects to /login if unauthenticated) */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+
+          {/* Global Toast Notifications */}
+          <Toaster
+            position="top-right"
+            toastOptions={{
+              duration: 3500,
+              style: {
+                background: '#111827',
+                color: '#FFFFFF',
+                borderRadius: '0.75rem',
+                border: '1px solid #374151',
+                fontSize: '0.875rem'
+              }
+            }}
+          />
+        </BrowserRouter>
+      </CareerProvider>
+    </AuthProvider>
   );
 }
 

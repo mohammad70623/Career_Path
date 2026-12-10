@@ -1,11 +1,16 @@
+import asyncio
+import json
+import math
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, status
+from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect, text
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session
 
 # Explicitly load .env from Backend root
@@ -13,7 +18,27 @@ backend_root = Path(__file__).resolve().parent.parent
 load_dotenv(backend_root / ".env")
 
 from app.database import Base, engine, get_db
-import app.models  # noqa: F401 - register ORM models before create_all
+from app.models import CVProfileRecord, JobApplicationRecord, TrustedDeviceSession, User
+from app.auth import (
+    OTP_COOLDOWN_SECONDS,
+    OTP_EXPIRE_MINUTES,
+    OTP_MAX_ATTEMPTS,
+    TRUSTED_SESSION_DAYS,
+    create_access_token,
+    decrypt_secret,
+    encrypt_secret,
+    ensure_utc,
+    generate_device_token,
+    generate_otp,
+    get_current_user,
+    get_optional_current_user,
+    hash_device_token,
+    hash_secret,
+    send_otp_email,
+    serialize_user,
+    utc_now,
+    verify_secret,
+)
 
 from app.schemas import (
     CVProfile,
@@ -34,7 +59,17 @@ from app.schemas import (
     ExecuteApplyRequest,
     ExecuteApplyResponse,
     PortalAutofillRequest,
-    PortalAutofillResponse
+    PortalAutofillResponse,
+    CheckEmailRequest,
+    CheckEmailResponse,
+    RegisterRequest,
+    LoginRequest,
+    VerifyOtpRequest,
+    ResendOtpRequest,
+    SmtpSettingsRequest,
+    UserCvSaveRequest,
+    UserApplicationCreateRequest,
+    UserApplicationStatusPatchRequest,
 )
 from app.services.cv_parser import (
     extract_text_from_file,
@@ -50,10 +85,43 @@ from app.services.skill_gap_service import generate_role_roadmap
 from app.services.apply_service import analyze_and_draft_application, send_application_email
 from app.services.portal_autofill_service import autofill_portal_form
 
+def _run_safe_user_migrations() -> None:
+    """Safely add OTP/verification columns to existing users tables without dropping data."""
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "postgresql":
+            statements = [
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_code_hash VARCHAR",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMPTZ",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_attempts INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_last_sent_at TIMESTAMPTZ",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_purpose VARCHAR",
+            ]
+            for stmt in statements:
+                conn.execute(text(stmt))
+        elif dialect == "sqlite":
+            existing_cols = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
+            }
+            sqlite_cols = {
+                "is_verified": "BOOLEAN NOT NULL DEFAULT 0",
+                "otp_code_hash": "TEXT",
+                "otp_expires_at": "DATETIME",
+                "otp_attempts": "INTEGER NOT NULL DEFAULT 0",
+                "otp_last_sent_at": "DATETIME",
+                "otp_purpose": "TEXT",
+            }
+            for col_name, col_def in sqlite_cols.items():
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Create database tables on application startup."""
+    """Create database tables and run safe column migrations on application startup."""
     Base.metadata.create_all(bind=engine)
+    _run_safe_user_migrations()
     yield
 
 
@@ -120,6 +188,585 @@ async def db_health_check(db: Session = Depends(get_db)):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Database health check failed: {str(e)}",
         )
+
+
+# ============================================================================
+# Authentication, Email OTP Verification & 7-Day Trusted Device Session Routes
+# ============================================================================
+
+def _find_user_by_email(db: Session, email: str) -> Optional[User]:
+    clean_email = (email or "").strip().lower()
+    return db.query(User).filter(func.lower(User.email) == clean_email).first()
+
+
+def _serialize_application(rec: JobApplicationRecord) -> dict:
+    created_iso = ensure_utc(rec.created_at).isoformat() if rec.created_at else utc_now().isoformat()
+    return {
+        "id": rec.id,
+        "jobId": f"db-app-{rec.id}",
+        "title": rec.job_title,
+        "jobTitle": rec.job_title,
+        "company": rec.company,
+        "location": rec.location,
+        "matchScore": rec.match_score if rec.match_score is not None else 85,
+        "applyUrl": rec.apply_url or "",
+        "method": rec.application_mode,
+        "applicationMode": rec.application_mode,
+        "status": rec.status,
+        "sentFrom": rec.sent_from or "",
+        "sentTo": rec.sent_to or "",
+        "subject": rec.subject or "",
+        "emailBody": rec.email_body or "",
+        "coverLetter": rec.cover_letter or "",
+        "attachedFileName": rec.attached_file_name or "",
+        "appliedAt": created_iso,
+        "appliedDate": created_iso.split("T")[0],
+        "createdAt": created_iso,
+    }
+
+
+@app.post("/api/auth/check-email", response_model=CheckEmailResponse)
+async def check_email_endpoint(req: CheckEmailRequest, db: Session = Depends(get_db)):
+    """Stage 1 Email Discovery: checks whether an account exists for the normalized email."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    return CheckEmailResponse(
+        exists=user is not None,
+        isVerified=bool(user.is_verified) if user is not None else False,
+        email=clean_email,
+    )
+
+
+@app.post("/api/auth/register")
+async def register_endpoint(req: RegisterRequest, db: Session = Depends(get_db)):
+    """Stage 2 Sign Up: creates/updates unverified account and sends a 6-digit registration OTP."""
+    clean_email = str(req.email).strip().lower()
+    clean_name = (req.fullName or "").strip()
+    if not clean_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Full name is required.",
+        )
+
+    user = _find_user_by_email(db, clean_email)
+    if user is not None and user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists. Please sign in.",
+        )
+
+    now = utc_now()
+    otp = generate_otp()
+    hashed_pw = hash_secret(req.password)
+    hashed_otp = hash_secret(otp)
+
+    if user is None:
+        user = User(
+            full_name=clean_name,
+            email=clean_email,
+            hashed_password=hashed_pw,
+            role="user",
+            is_active=True,
+            is_verified=False,
+        )
+        db.add(user)
+    else:
+        user.full_name = clean_name
+        user.hashed_password = hashed_pw
+
+    user.otp_code_hash = hashed_otp
+    user.otp_purpose = "register"
+    user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
+    user.otp_attempts = 0
+    user.otp_last_sent_at = now
+    db.commit()
+    db.refresh(user)
+
+    dispatch = await asyncio.to_thread(send_otp_email, clean_email, clean_name, otp, "register")
+    return {
+        "requiresOtp": True,
+        "purpose": "register",
+        "email": clean_email,
+        "message": "Verification code sent to your email.",
+        "devNotice": dispatch.get("dev_notice", ""),
+    }
+
+
+@app.post("/api/auth/login")
+async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
+    """Stage 2 Sign In: validates password and bypasses OTP if a valid 7-day trusted session exists."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email. Please create an account first.",
+        )
+
+    if not verify_secret(req.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect password. Please try again.",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
+
+    now = utc_now()
+
+    if not user.is_verified:
+        otp = generate_otp()
+        user.otp_code_hash = hash_secret(otp)
+        user.otp_purpose = "register"
+        user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
+        user.otp_attempts = 0
+        user.otp_last_sent_at = now
+        db.commit()
+
+        dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "register")
+        return {
+            "requiresOtp": True,
+            "purpose": "register",
+            "email": user.email,
+            "message": "Your email is not verified yet. Enter the 6-digit code sent to your email.",
+            "devNotice": dispatch.get("dev_notice", ""),
+        }
+
+    # Check 7-day Trusted Device Session
+    raw_device_token = (req.deviceToken or "").strip()
+    if raw_device_token:
+        token_hash = hash_device_token(raw_device_token)
+        trusted = (
+            db.query(TrustedDeviceSession)
+            .filter(
+                TrustedDeviceSession.user_id == user.id,
+                TrustedDeviceSession.device_token_hash == token_hash,
+            )
+            .first()
+        )
+        if trusted is not None and ensure_utc(trusted.trusted_until) > now:
+            access_token = create_access_token(
+                {"sub": str(user.id), "email": user.email, "role": user.role}
+            )
+            return {
+                "requiresOtp": False,
+                "access_token": access_token,
+                "token_type": "bearer",
+                "device_token": raw_device_token,
+                "trustedUntil": ensure_utc(trusted.trusted_until).isoformat(),
+                "user": serialize_user(user),
+            }
+
+    # New or expired session: issue login OTP
+    otp = generate_otp()
+    user.otp_code_hash = hash_secret(otp)
+    user.otp_purpose = "login"
+    user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
+    user.otp_attempts = 0
+    user.otp_last_sent_at = now
+    db.commit()
+
+    dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "login")
+    return {
+        "requiresOtp": True,
+        "purpose": "login",
+        "email": user.email,
+        "message": "New session detected. Enter the 6-digit code sent to your email.",
+        "devNotice": dispatch.get("dev_notice", ""),
+    }
+
+
+@app.post("/api/auth/verify-otp")
+async def verify_otp_endpoint(
+    req: VerifyOtpRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Stage 3 OTP Verification: validates 6-digit code and creates a 7-day TrustedDeviceSession."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found.",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
+
+    now = utc_now()
+    if not user.otp_code_hash or not user.otp_expires_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active verification code found. Please request a new code.",
+        )
+
+    if (user.otp_attempts or 0) >= OTP_MAX_ATTEMPTS:
+        user.otp_code_hash = None
+        user.otp_expires_at = None
+        user.otp_purpose = None
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum verification attempts reached. Please request a new code.",
+        )
+
+    if ensure_utc(user.otp_expires_at) <= now:
+        user.otp_code_hash = None
+        user.otp_expires_at = None
+        user.otp_purpose = None
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code has expired. Please request a new code.",
+        )
+
+    if user.otp_purpose and req.purpose and user.otp_purpose != req.purpose:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification purpose mismatch. Please request a fresh code.",
+        )
+
+    if not verify_secret(req.otp.strip(), user.otp_code_hash):
+        user.otp_attempts = (user.otp_attempts or 0) + 1
+        remaining = max(0, OTP_MAX_ATTEMPTS - user.otp_attempts)
+        if user.otp_attempts >= OTP_MAX_ATTEMPTS:
+            user.otp_code_hash = None
+            user.otp_expires_at = None
+            user.otp_purpose = None
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Too many incorrect attempts. Verification code cleared; please request a new code.",
+            )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid verification code. {remaining} attempt(s) remaining.",
+        )
+
+    # Valid OTP: verify user, clear OTP fields, and create 7-day trusted session
+    user.is_verified = True
+    user.otp_code_hash = None
+    user.otp_expires_at = None
+    user.otp_attempts = 0
+    user.otp_purpose = None
+
+    raw_device_token = generate_device_token()
+    trusted_until = now + timedelta(days=TRUSTED_SESSION_DAYS)
+    user_agent = (req.userAgent or request.headers.get("user-agent") or "")[:300] or None
+
+    trusted_session = TrustedDeviceSession(
+        user_id=user.id,
+        device_token_hash=hash_device_token(raw_device_token),
+        user_agent=user_agent,
+        trusted_until=trusted_until,
+    )
+    db.add(trusted_session)
+    db.commit()
+    db.refresh(user)
+
+    access_token = create_access_token(
+        {"sub": str(user.id), "email": user.email, "role": user.role}
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "device_token": raw_device_token,
+        "trustedUntil": trusted_until.isoformat(),
+        "user": serialize_user(user),
+    }
+
+
+@app.post("/api/auth/resend-otp")
+async def resend_otp_endpoint(req: ResendOtpRequest, db: Session = Depends(get_db)):
+    """Resends a fresh 6-digit OTP subject to a strict 60-second cooldown."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email.",
+        )
+
+    now = utc_now()
+    if user.otp_last_sent_at is not None:
+        elapsed = (now - ensure_utc(user.otp_last_sent_at)).total_seconds()
+        if elapsed < OTP_COOLDOWN_SECONDS:
+            retry_after = max(1, math.ceil(OTP_COOLDOWN_SECONDS - elapsed))
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    "detail": f"Please wait {retry_after}s before requesting a new verification code.",
+                    "retryAfterSeconds": retry_after,
+                },
+            )
+
+    resolved_purpose = req.purpose if req.purpose in ("register", "login") else ("login" if user.is_verified else "register")
+    otp = generate_otp()
+    user.otp_code_hash = hash_secret(otp)
+    user.otp_purpose = resolved_purpose
+    user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
+    user.otp_attempts = 0
+    user.otp_last_sent_at = now
+    db.commit()
+
+    dispatch = await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, resolved_purpose)
+    return {
+        "requiresOtp": True,
+        "purpose": resolved_purpose,
+        "email": user.email,
+        "message": "A fresh 6-digit verification code has been sent to your email.",
+        "devNotice": dispatch.get("dev_notice", ""),
+    }
+
+
+@app.get("/api/auth/me")
+async def auth_me_endpoint(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Returns the currently authenticated user profile and trusted session status."""
+    user_data = serialize_user(current_user)
+    device_token = (request.headers.get("x-device-token") or "").strip()
+    trusted_until = None
+    if device_token:
+        sess = (
+            db.query(TrustedDeviceSession)
+            .filter(
+                TrustedDeviceSession.user_id == current_user.id,
+                TrustedDeviceSession.device_token_hash == hash_device_token(device_token),
+            )
+            .first()
+        )
+        if sess is not None and ensure_utc(sess.trusted_until) > utc_now():
+            trusted_until = ensure_utc(sess.trusted_until).isoformat()
+
+    user_data["trustedUntil"] = trusted_until
+    return {"user": user_data}
+
+
+@app.put("/api/auth/smtp-settings")
+async def update_smtp_settings_endpoint(
+    req: SmtpSettingsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Saves encrypted per-user Gmail address and 16-digit App Password for Smart Apply."""
+    clean_smtp_email = (req.smtpEmail or "").strip()
+    raw_app_pw = (req.smtpAppPassword or "").replace(" ", "").strip()
+
+    if not clean_smtp_email and not raw_app_pw:
+        current_user.smtp_email = None
+        current_user.encrypted_smtp_password = None
+    else:
+        if not clean_smtp_email or "@" not in clean_smtp_email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please enter a valid Gmail or SMTP sender email address.",
+            )
+        current_user.smtp_email = clean_smtp_email
+        if raw_app_pw:
+            current_user.encrypted_smtp_password = encrypt_secret(raw_app_pw)
+        elif not current_user.encrypted_smtp_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please provide your 16-digit Gmail App Password.",
+            )
+
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "status": "saved",
+        "message": "Personal sender email settings encrypted and saved.",
+        "user": serialize_user(current_user),
+    }
+
+
+# ============================================================================
+# Authenticated User CV & Job Application Sync Routes (Neon PostgreSQL)
+# ============================================================================
+
+@app.get("/api/user/cv")
+async def get_user_cv_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Fetches the authenticated user's persisted CV profile and base64 PDF."""
+    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+    if rec is None:
+        return {
+            "hasProfile": False,
+            "profile": None,
+            "cvPdfBase64": "",
+            "cvFileName": "",
+            "updatedAt": None,
+        }
+
+    try:
+        profile = json.loads(rec.profile_json)
+    except Exception:
+        profile = {}
+
+    return {
+        "hasProfile": True,
+        "profile": profile,
+        "cvPdfBase64": rec.cv_pdf_base64 or "",
+        "cvFileName": rec.cv_file_name or "",
+        "updatedAt": ensure_utc(rec.updated_at).isoformat() if rec.updated_at else None,
+    }
+
+
+@app.put("/api/user/cv")
+async def save_user_cv_endpoint(
+    req: UserCvSaveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Creates or updates the authenticated user's CV profile in Neon PostgreSQL."""
+    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+    now = utc_now()
+    serialized = json.dumps(req.profile or {})
+
+    if rec is None:
+        rec = CVProfileRecord(
+            user_id=current_user.id,
+            profile_json=serialized,
+            cv_pdf_base64=req.cvPdfBase64 if req.cvPdfBase64 is not None else None,
+            cv_file_name=req.cvFileName if req.cvFileName is not None else None,
+            updated_at=now,
+        )
+        db.add(rec)
+    else:
+        rec.profile_json = serialized
+        if req.cvPdfBase64 is not None:
+            rec.cv_pdf_base64 = req.cvPdfBase64 or None
+        if req.cvFileName is not None:
+            rec.cv_file_name = req.cvFileName or None
+        rec.updated_at = now
+
+    db.commit()
+    db.refresh(rec)
+    return {
+        "status": "saved",
+        "updatedAt": ensure_utc(rec.updated_at).isoformat(),
+    }
+
+
+@app.get("/api/user/applications")
+async def get_user_applications_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Returns all persisted job applications belonging to the authenticated user."""
+    records = (
+        db.query(JobApplicationRecord)
+        .filter(JobApplicationRecord.user_id == current_user.id)
+        .order_by(JobApplicationRecord.created_at.desc())
+        .all()
+    )
+    return {"applications": [_serialize_application(r) for r in records]}
+
+
+@app.post("/api/user/applications")
+async def create_user_application_endpoint(
+    req: UserApplicationCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Creates or updates a job application record for the authenticated user."""
+    job_title = (req.jobTitle or req.title or "Target Role").strip()
+    company = (req.company or "Employer").strip()
+    app_mode = (req.applicationMode or req.method or "portal").strip()
+
+    existing = (
+        db.query(JobApplicationRecord)
+        .filter(
+            JobApplicationRecord.user_id == current_user.id,
+            func.lower(JobApplicationRecord.job_title) == job_title.lower(),
+            func.lower(JobApplicationRecord.company) == company.lower(),
+        )
+        .first()
+    )
+
+    if existing is None:
+        rec = JobApplicationRecord(
+            user_id=current_user.id,
+            job_title=job_title,
+            company=company,
+            location=(req.location or "").strip(),
+            match_score=req.matchScore,
+            apply_url=(req.applyUrl or "").strip() or None,
+            application_mode=app_mode,
+            status=(req.status or "Applied").strip(),
+            sent_from=(req.sentFrom or "").strip() or None,
+            sent_to=(req.sentTo or "").strip() or None,
+            subject=(req.subject or "").strip() or None,
+            email_body=(req.emailBody or "").strip() or None,
+            cover_letter=(req.coverLetter or "").strip() or None,
+            attached_file_name=(req.attachedFileName or "").strip() or None,
+        )
+        db.add(rec)
+    else:
+        existing.location = (req.location or existing.location or "").strip()
+        if req.matchScore is not None:
+            existing.match_score = req.matchScore
+        if req.applyUrl:
+            existing.apply_url = req.applyUrl.strip()
+        existing.application_mode = app_mode or existing.application_mode
+        existing.status = (req.status or existing.status).strip()
+        if req.sentFrom:
+            existing.sent_from = req.sentFrom.strip()
+        if req.sentTo:
+            existing.sent_to = req.sentTo.strip()
+        if req.subject:
+            existing.subject = req.subject.strip()
+        if req.emailBody:
+            existing.email_body = req.emailBody.strip()
+        if req.coverLetter:
+            existing.cover_letter = req.coverLetter.strip()
+        if req.attachedFileName:
+            existing.attached_file_name = req.attachedFileName.strip()
+        rec = existing
+
+    db.commit()
+    db.refresh(rec)
+    return {"application": _serialize_application(rec)}
+
+
+@app.patch("/api/user/applications/{app_id}")
+async def patch_user_application_status_endpoint(
+    app_id: int,
+    req: UserApplicationStatusPatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Updates the pipeline status of an existing user job application."""
+    rec = (
+        db.query(JobApplicationRecord)
+        .filter(
+            JobApplicationRecord.id == app_id,
+            JobApplicationRecord.user_id == current_user.id,
+        )
+        .first()
+    )
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application record not found.",
+        )
+
+    rec.status = req.status.strip()
+    db.commit()
+    db.refresh(rec)
+    return {"application": _serialize_application(rec)}
 
 @app.post("/api/cv/parse", response_model=CVProfile)
 async def parse_cv_endpoint(file: UploadFile = File(...)):
@@ -272,13 +919,77 @@ async def smart_apply_analyze_endpoint(req: SmartApplyAnalyzeRequest):
         )
 
 @app.post("/api/jobs/smart-apply/send", response_model=ExecuteApplyResponse)
-async def smart_apply_send_endpoint(req: ExecuteApplyRequest):
+async def smart_apply_send_endpoint(
+    req: ExecuteApplyRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     HITL Smart Application Dispatch: attaches uploaded or fpdf2-generated CV PDF
-    and sends via per-user/RBAC or environment SMTP credentials, with graceful fallback.
+    and sends via per-user encrypted Gmail credentials (when configured) or environment SMTP,
+    persisting the application record to Neon PostgreSQL for authenticated users.
     """
     try:
-        return await send_application_email(req)
+        if (
+            current_user is not None
+            and not (req.senderEmail or "").strip()
+            and not (req.senderPassword or "").strip()
+            and current_user.smtp_email
+            and current_user.encrypted_smtp_password
+        ):
+            decrypted_pass = decrypt_secret(current_user.encrypted_smtp_password)
+            if decrypted_pass:
+                req.senderEmail = current_user.smtp_email
+                req.senderPassword = decrypted_pass
+                if not (req.replyToEmail or "").strip():
+                    req.replyToEmail = current_user.smtp_email
+
+        res = await send_application_email(req)
+
+        if current_user is not None and (req.toEmail or "").strip():
+            job_title = (req.jobTitle or "Target Role").strip()
+            company = (req.company or "Employer").strip()
+            app_status = "Applied • Email Sent" if res.status == "sent" else "Applied • Email Drafted"
+            existing = (
+                db.query(JobApplicationRecord)
+                .filter(
+                    JobApplicationRecord.user_id == current_user.id,
+                    func.lower(JobApplicationRecord.job_title) == job_title.lower(),
+                    func.lower(JobApplicationRecord.company) == company.lower(),
+                )
+                .first()
+            )
+            if existing is None:
+                db.add(
+                    JobApplicationRecord(
+                        user_id=current_user.id,
+                        job_title=job_title,
+                        company=company,
+                        location=(req.location or "").strip(),
+                        match_score=req.matchScore,
+                        apply_url=(req.applyUrl or "").strip() or None,
+                        application_mode="email",
+                        status=app_status,
+                        sent_from=res.sentFrom or None,
+                        sent_to=res.sentTo or (req.toEmail or "").strip() or None,
+                        subject=(req.subject or "").strip() or None,
+                        email_body=(req.emailBody or "").strip() or None,
+                        cover_letter=(req.coverLetter or "").strip() or None,
+                        attached_file_name=res.attachedFileName or None,
+                    )
+                )
+            else:
+                existing.status = app_status
+                existing.application_mode = "email"
+                existing.sent_from = res.sentFrom or existing.sent_from
+                existing.sent_to = res.sentTo or (req.toEmail or "").strip() or existing.sent_to
+                existing.subject = (req.subject or "").strip() or existing.subject
+                existing.email_body = (req.emailBody or "").strip() or existing.email_body
+                existing.cover_letter = (req.coverLetter or "").strip() or existing.cover_letter
+                existing.attached_file_name = res.attachedFileName or existing.attached_file_name
+            db.commit()
+
+        return res
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

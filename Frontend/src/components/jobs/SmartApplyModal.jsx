@@ -18,6 +18,7 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useAuth } from '../../context/AuthContext';
 import { useCareer } from '../../context/CareerContext';
 import {
   analyzeSmartApply,
@@ -69,6 +70,7 @@ const formatApiError = (err) => {
 };
 
 export const SmartApplyModal = ({ job, isOpen, onClose }) => {
+  const { user } = useAuth();
   const {
     cvData,
     uploadedFile,
@@ -627,7 +629,7 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
                     <div className="flex items-center gap-2 text-xs">
                       <span className="font-bold text-gray-500 uppercase tracking-wider text-[11px]">From:</span>
                       <span className="px-2.5 py-0.5 rounded-md bg-gray-100 text-gray-800 font-semibold border border-gray-200">
-                        {senderEmail || 'Configured Gmail SMTP'}
+                        {senderEmail || (user?.smtpConfigured ? `${user.smtpEmail} (Personal SMTP)` : 'Configured Gmail SMTP')}
                       </span>
                     </div>
                     <button

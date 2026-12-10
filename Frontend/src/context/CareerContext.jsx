@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import {
   GLOBAL_LOCATIONS,
@@ -7,6 +7,14 @@ import {
   getCitiesForState,
   getDefaultGeoForRegion
 } from '../data/globalLocations';
+import { useAuth } from './AuthContext';
+import {
+  createUserApplication,
+  fetchUserApplications,
+  fetchUserCv,
+  patchUserApplicationStatus,
+  saveUserCv
+} from '../services/api';
 
 /**
  * 14 Universal Industry Sectors for Multi-Sector AI CV Analysis
@@ -252,6 +260,10 @@ export const computeCvFingerprint = (cv, file) => {
 export const CareerContext = createContext(null);
 
 export const CareerProvider = ({ children }) => {
+  const { user, isAuthenticated } = useAuth();
+  const hasUserEditedCvRef = useRef(false);
+  const lastSyncedUserIdRef = useRef(null);
+
   // Shared app states
   const [cvData, setCvData] = useState(initialCvData);
   const [uploadedFile, setUploadedFile] = useState(null); // { name: string, type: string, url: string, rawText: string } | null
@@ -276,11 +288,7 @@ export const CareerProvider = ({ children }) => {
     }
   });
 
-  const setUploadedCvPdf = (base64Str = '', fileName = '') => {
-    const cleanB64 = typeof base64Str === 'string' ? base64Str : '';
-    const cleanName = typeof fileName === 'string' ? fileName : '';
-    setCvPdfBase64(cleanB64);
-    setCvPdfName(cleanName);
+  const persistCvPdfLocally = (cleanB64, cleanName) => {
     try {
       if (cleanB64 && cleanB64.length < 2.5 * 1024 * 1024) {
         localStorage.setItem('nextjob_cv_pdf_base64', cleanB64);
@@ -296,6 +304,15 @@ export const CareerProvider = ({ children }) => {
     } catch (err) {
       console.warn('[CareerContext] PDF localStorage quota notice:', err);
     }
+  };
+
+  const setUploadedCvPdf = (base64Str = '', fileName = '') => {
+    const cleanB64 = typeof base64Str === 'string' ? base64Str : '';
+    const cleanName = typeof fileName === 'string' ? fileName : '';
+    hasUserEditedCvRef.current = true;
+    setCvPdfBase64(cleanB64);
+    setCvPdfName(cleanName);
+    persistCvPdfLocally(cleanB64, cleanName);
   };
 
   // Autonomous HITL Smart Applications Tracker (persisted in localStorage)
@@ -371,6 +388,7 @@ export const CareerProvider = ({ children }) => {
 
   // Wrapped updater for cvData that triggers cache invalidation
   const handleSetCvData = (updater) => {
+    hasUserEditedCvRef.current = true;
     setCvData((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       invalidateCvCaches(next, uploadedFile);
@@ -441,6 +459,28 @@ export const CareerProvider = ({ children }) => {
       persistApplications(next);
       return next;
     });
+
+    if (isAuthenticated && user?.id) {
+      createUserApplication(record)
+        .then((res) => {
+          const savedApp = res?.application;
+          if (!savedApp) return;
+          setApplications((prev) => {
+            const next = prev.map((a) =>
+              a.id === record.id ||
+              (a.title?.toLowerCase() === savedApp.title?.toLowerCase() &&
+                a.company?.toLowerCase() === savedApp.company?.toLowerCase())
+                ? { ...a, ...savedApp }
+                : a
+            );
+            persistApplications(next);
+            return next;
+          });
+        })
+        .catch((err) => {
+          console.warn('[CareerContext] Failed to sync application to Neon:', err?.message);
+        });
+    }
     return record;
   };
 
@@ -451,6 +491,12 @@ export const CareerProvider = ({ children }) => {
       persistApplications(next);
       return next;
     });
+
+    if (isAuthenticated && user?.id && /^\d+$/.test(String(id))) {
+      patchUserApplicationStatus(id, status).catch((err) => {
+        console.warn('[CareerContext] Failed to update application status in Neon:', err?.message);
+      });
+    }
   };
 
   // Save a job directly into the Applications Tracker
@@ -516,6 +562,7 @@ export const CareerProvider = ({ children }) => {
 
   // Helper method to safely update any top-level key of cvData
   const updateCvField = (field, value) => {
+    hasUserEditedCvRef.current = true;
     setCvData((prev) => ({
       ...prev,
       [field]: value
@@ -526,6 +573,7 @@ export const CareerProvider = ({ children }) => {
   // One-click apply solution directly to CV section (summary, experience, projects, skills)
   const applyCvSolution = ({ section, replacementText }) => {
     if (!section || replacementText === undefined) return;
+    hasUserEditedCvRef.current = true;
     setCvData((prev) => {
       if (section === 'experience') {
         const parsed = parseExperienceFromString(replacementText);
@@ -554,6 +602,7 @@ export const CareerProvider = ({ children }) => {
     if (!newSkill || typeof newSkill !== 'string') return;
     const trimmed = newSkill.trim();
     if (!trimmed) return;
+    hasUserEditedCvRef.current = true;
 
     setCvData((prev) => {
       const currentSkills = typeof prev.skills === 'string'
@@ -616,6 +665,7 @@ export const CareerProvider = ({ children }) => {
 
     const { preserveRoadmap = false, customToast = null } = options;
     let alreadyExists = false;
+    hasUserEditedCvRef.current = true;
 
     setCvData((prev) => {
       const currentSkills = typeof prev.skills === 'string'
@@ -656,6 +706,7 @@ export const CareerProvider = ({ children }) => {
   };
 
   const resetCvData = () => {
+    hasUserEditedCvRef.current = true;
     setCvData(initialCvData);
     setUploadedFile(null);
     setUploadedCvPdf('', '');
@@ -663,6 +714,70 @@ export const CareerProvider = ({ children }) => {
     setCareerTrajectories(null);
     setCvVersion(Date.now());
   };
+
+  // Sync CV and Job Applications from Neon PostgreSQL upon authentication
+  useEffect(() => {
+    if (!isAuthenticated || !user?.id) {
+      lastSyncedUserIdRef.current = null;
+      return;
+    }
+    if (lastSyncedUserIdRef.current === user.id) {
+      return;
+    }
+    lastSyncedUserIdRef.current = user.id;
+
+    let active = true;
+    Promise.allSettled([fetchUserCv(), fetchUserApplications()]).then(([cvRes, appsRes]) => {
+      if (!active) return;
+
+      if (cvRes.status === 'fulfilled' && cvRes.value?.hasProfile && cvRes.value?.profile) {
+        const dbProfile = cvRes.value.profile;
+        hasUserEditedCvRef.current = false;
+        setCvData(dbProfile);
+        const dbPdf = cvRes.value.cvPdfBase64 || '';
+        const dbFileName = cvRes.value.cvFileName || '';
+        setCvPdfBase64(dbPdf);
+        setCvPdfName(dbFileName);
+        persistCvPdfLocally(dbPdf, dbFileName);
+        setCvHash(computeCvFingerprint(dbProfile, null));
+        setCvVersion(Date.now());
+      } else if (cvRes.status === 'fulfilled' && !cvRes.value?.hasProfile) {
+        // Pre-fill new user profile name/email cleanly if still at sample defaults
+        setCvData((prev) => ({
+          ...prev,
+          fullName: user.fullName || prev.fullName,
+          email: user.email || prev.email
+        }));
+      }
+
+      if (appsRes.status === 'fulfilled' && Array.isArray(appsRes.value?.applications)) {
+        setApplications(appsRes.value.applications);
+        persistApplications(appsRes.value.applications);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, user?.id, user?.fullName, user?.email]);
+
+  // Debounced Neon PostgreSQL sync when user edits CV or uploads a new PDF
+  useEffect(() => {
+    if (!isAuthenticated || !user?.id || !hasUserEditedCvRef.current) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      saveUserCv({
+        profile: cvData,
+        cvPdfBase64,
+        cvFileName: cvPdfName
+      }).catch((err) => {
+        console.warn('[CareerContext] Failed to sync CV to Neon:', err?.message);
+      });
+    }, 700);
+
+    return () => clearTimeout(timer);
+  }, [cvData, cvPdfBase64, cvPdfName, isAuthenticated, user?.id]);
 
   // Helper method to update job filters with intelligent geographic cascading
   const updateFilter = (key, value) => {

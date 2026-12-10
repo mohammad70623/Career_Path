@@ -10,6 +10,25 @@ const apiClient = axios.create({
   }
 });
 
+// Attach Bearer JWT and persistent trusted-device token on all API requests
+apiClient.interceptors.request.use((config) => {
+  try {
+    const token = localStorage.getItem('nextjob_token');
+    if (token) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    const deviceToken = localStorage.getItem('nextjob_device_token');
+    if (deviceToken) {
+      config.headers = config.headers || {};
+      config.headers['X-Device-Token'] = deviceToken;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return config;
+});
+
 /**
  * Health check endpoint verifying FastAPI, LangGraph, and Tavily status.
  */
@@ -1997,10 +2016,93 @@ export const executeSmartApplySend = async ({
     cvFileName: cvFileName || '',
     jobTitle: job?.title || '',
     company: job?.company || '',
+    location: job?.location || '',
+    applyUrl: job?.applyUrl || '',
+    matchScore: job?.cvMatchScore || null,
     senderEmail: senderEmail || '',
     senderPassword: senderPassword || '',
     replyToEmail: replyToEmail || ''
   });
+  return response.data;
+};
+
+// ============================================================================
+// Authentication, Email OTP Verification, Trusted Session & Neon Sync APIs
+// ============================================================================
+
+export const checkAuthEmail = async (email) => {
+  const response = await apiClient.post('/api/auth/check-email', { email });
+  return response.data;
+};
+
+export const registerUser = async ({ fullName, email, password }) => {
+  const response = await apiClient.post('/api/auth/register', { fullName, email, password });
+  return response.data;
+};
+
+export const loginUser = async ({ email, password, deviceToken = '' }) => {
+  const response = await apiClient.post('/api/auth/login', {
+    email,
+    password,
+    deviceToken: deviceToken || undefined
+  });
+  return response.data;
+};
+
+export const verifyOtpCode = async ({ email, otp, purpose, userAgent }) => {
+  const response = await apiClient.post('/api/auth/verify-otp', {
+    email,
+    otp,
+    purpose,
+    userAgent: userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  });
+  return response.data;
+};
+
+export const resendOtpCode = async ({ email, purpose }) => {
+  const response = await apiClient.post('/api/auth/resend-otp', { email, purpose });
+  return response.data;
+};
+
+export const fetchCurrentUser = async () => {
+  const response = await apiClient.get('/api/auth/me');
+  return response.data;
+};
+
+export const updateSmtpSettings = async ({ smtpEmail, smtpAppPassword }) => {
+  const response = await apiClient.put('/api/auth/smtp-settings', {
+    smtpEmail,
+    smtpAppPassword
+  });
+  return response.data;
+};
+
+export const fetchUserCv = async () => {
+  const response = await apiClient.get('/api/user/cv');
+  return response.data;
+};
+
+export const saveUserCv = async ({ profile, cvPdfBase64, cvFileName }) => {
+  const response = await apiClient.put('/api/user/cv', {
+    profile,
+    cvPdfBase64,
+    cvFileName
+  });
+  return response.data;
+};
+
+export const fetchUserApplications = async () => {
+  const response = await apiClient.get('/api/user/applications');
+  return response.data;
+};
+
+export const createUserApplication = async (entry) => {
+  const response = await apiClient.post('/api/user/applications', entry);
+  return response.data;
+};
+
+export const patchUserApplicationStatus = async (appId, status) => {
+  const response = await apiClient.patch(`/api/user/applications/${appId}`, { status });
   return response.data;
 };
 
@@ -2046,5 +2148,17 @@ export default {
   analyzeSmartApply,
   executeSmartApplySend,
   triggerPortalAutofill,
-  generateSkillGapRoadmap
+  generateSkillGapRoadmap,
+  checkAuthEmail,
+  registerUser,
+  loginUser,
+  verifyOtpCode,
+  resendOtpCode,
+  fetchCurrentUser,
+  updateSmtpSettings,
+  fetchUserCv,
+  saveUserCv,
+  fetchUserApplications,
+  createUserApplication,
+  patchUserApplicationStatus
 };

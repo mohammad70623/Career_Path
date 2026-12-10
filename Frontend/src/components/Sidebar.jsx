@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   FileText,
@@ -9,8 +9,11 @@ import {
   Send,
   MessagesSquare,
   Radar,
+  Settings,
+  LogOut,
   Sparkles
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const NAV_ITEMS = [
   {
@@ -53,15 +56,28 @@ const NAV_ITEMS = [
     to: '/radar-progress',
     label: 'Radar & Progress',
     icon: Radar
+  },
+  {
+    to: '/settings',
+    label: 'Settings',
+    icon: Settings
   }
 ];
 
 export const Sidebar = () => {
+  const navigate = useNavigate();
+  const { user, hasTrustedDeviceSession, logout } = useAuth();
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
   return (
     <aside className="w-64 h-screen sticky top-0 flex flex-col justify-between bg-base-200 border-r border-base-300 select-none z-20">
       {/* Top Header / Branding */}
-      <div className="flex flex-col">
-        <div className="h-20 flex items-center px-6 border-b border-base-300">
+      <div className="flex flex-col min-h-0">
+        <div className="h-20 flex items-center px-6 border-b border-base-300 shrink-0">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-primary text-primary-content flex items-center justify-center shadow-xs">
               <Sparkles className="w-5 h-5 text-accent" />
@@ -83,7 +99,7 @@ export const Sidebar = () => {
         </div>
 
         {/* Navigation Links */}
-        <nav className="p-4 space-y-1 overflow-y-auto max-h-[calc(100vh-12rem)]">
+        <nav className="p-4 space-y-1 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -115,25 +131,36 @@ export const Sidebar = () => {
         </nav>
       </div>
 
-      {/* Minimal Bottom Status Card */}
-      <div className="p-4 border-t border-base-300 bg-base-200">
-        <div className="rounded-xl border border-base-300 bg-base-100 p-3.5 shadow-xs">
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-accent opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-accent"></span>
-            </span>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-accent">
-              Live Matches
-            </span>
+      {/* Authenticated User Card & Logout */}
+      <div className="p-4 border-t border-base-300 bg-base-200 space-y-3 shrink-0">
+        {user && (
+          <div className="rounded-xl border border-base-300 bg-base-100 p-3.5 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-accent">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {hasTrustedDeviceSession ? 'Trusted 7d Session' : 'Verified Session'}
+              </span>
+            </div>
+
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-primary truncate">
+                {user.fullName || 'Candidate'}
+              </p>
+              <p className="text-[11px] text-base-content/55 truncate">
+                {user.email}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="btn btn-xs btn-outline border-base-300 hover:bg-base-200 hover:text-primary w-full rounded-lg gap-1.5 font-semibold"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Logout</span>
+            </button>
           </div>
-          <p className="text-xs font-semibold text-primary truncate">
-            ML Guard • Tavily Live • OpenAI
-          </p>
-          <p className="text-[11px] text-base-content/50 mt-0.5">
-            Real-time verification ready
-          </p>
-        </div>
+        )}
       </div>
     </aside>
   );

@@ -1,5 +1,5 @@
 from typing import Dict, List, Optional, Any, Union
-from pydantic import BaseModel, Field, model_validator, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, model_validator, ConfigDict
 
 class ExperienceItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -648,6 +648,9 @@ class ExecuteApplyRequest(BaseModel):
     cvFileName: Optional[str] = Field(default="", description="Original uploaded CV PDF filename")
     jobTitle: Optional[str] = Field(default="", description="Applied job title")
     company: Optional[str] = Field(default="", description="Target hiring company")
+    location: Optional[str] = Field(default="", description="Job location")
+    applyUrl: Optional[str] = Field(default="", description="Job application URL")
+    matchScore: Optional[int] = Field(default=None, description="Candidate CV match score")
     senderEmail: Optional[str] = Field(default="", description="Optional per-user sender SMTP email override (future RBAC readiness)")
     senderPassword: Optional[str] = Field(default="", description="Optional per-user sender SMTP password/app-password override (future RBAC readiness)")
     replyToEmail: Optional[str] = Field(default="", description="Optional per-user Reply-To email override")
@@ -676,3 +679,83 @@ class PortalAutofillResponse(BaseModel):
     filledFields: List[str] = Field(default_factory=list, description="Human-readable list of fields populated in the browser")
     attachedCv: bool = Field(default=False, description="True if a CV PDF file input was located and attached")
     message: str = Field(default="", description="Human-readable summary of browser auto-fill state")
+
+
+# ============================================================================
+# Authentication, Email OTP Verification, Trusted Session & User Sync Models
+# ============================================================================
+
+class CheckEmailRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+
+
+class CheckEmailResponse(BaseModel):
+    exists: bool
+    isVerified: bool
+    email: str
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    fullName: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+    deviceToken: Optional[str] = None
+
+
+class VerifyOtpRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+    otp: str = Field(..., min_length=6, max_length=6)
+    purpose: str = Field(default="login")
+    userAgent: Optional[str] = None
+
+
+class ResendOtpRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+    purpose: str = Field(default="login")
+
+
+class SmtpSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    smtpEmail: str = Field(default="", max_length=254)
+    smtpAppPassword: Optional[str] = Field(default=None, max_length=256)
+
+
+class UserCvSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    profile: Dict[str, Any]
+    cvPdfBase64: Optional[str] = None
+    cvFileName: Optional[str] = None
+
+
+class UserApplicationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    jobTitle: Optional[str] = None
+    title: Optional[str] = None
+    company: str = Field(default="Employer")
+    location: str = Field(default="")
+    matchScore: Optional[int] = None
+    applyUrl: Optional[str] = ""
+    applicationMode: Optional[str] = None
+    method: Optional[str] = None
+    status: str = Field(default="Applied")
+    sentFrom: Optional[str] = ""
+    sentTo: Optional[str] = ""
+    subject: Optional[str] = ""
+    emailBody: Optional[str] = ""
+    coverLetter: Optional[str] = ""
+    attachedFileName: Optional[str] = ""
+
+
+class UserApplicationStatusPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: str = Field(..., min_length=1, max_length=80)
