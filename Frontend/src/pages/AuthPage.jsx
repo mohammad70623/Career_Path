@@ -47,9 +47,15 @@ const getPasswordStrength = (pw) => {
 export const AuthPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAuthenticated, deviceToken, completeAuthSession } = useAuth();
+  const {
+    isAuthenticated,
+    deviceToken,
+    completeAuthSession,
+    requestPasswordReset,
+    resetPassword
+  } = useAuth();
 
-  // Stage: 'email' | 'password' | 'otp'
+  // Stage: 'email' | 'password' | 'otp' | 'forgot' | 'reset'
   const [stage, setStage] = useState('email');
   // authMode: 'login' | 'register'
   const [authMode, setAuthMode] = useState('login');
@@ -61,9 +67,15 @@ export const AuthPage = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  // Password reset states
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
   // OTP states
   const [otpDigits, setOtpDigits] = useState(Array(OTP_LENGTH).fill(''));
-  const [otpPurpose, setOtpPurpose] = useState('login'); // 'register' | 'login'
+  const [otpPurpose, setOtpPurpose] = useState('login'); // 'register' | 'login' | 'reset_password'
   const [cooldown, setCooldown] = useState(0);
   const [devNotice, setDevNotice] = useState('');
 
@@ -72,6 +84,7 @@ export const AuthPage = () => {
   const [errorMsg, setErrorMsg] = useState('');
 
   const otpRefs = useRef([]);
+  const newPasswordRef = useRef(null);
 
   const redirectTarget = location.state?.from?.pathname || '/';
 
@@ -90,9 +103,9 @@ export const AuthPage = () => {
     return () => clearInterval(id);
   }, [cooldown]);
 
-  // Auto-focus first OTP input when entering Stage 3
+  // Auto-focus first OTP input when entering OTP or Password Reset verification
   useEffect(() => {
-    if (stage === 'otp') {
+    if (stage === 'otp' || stage === 'reset') {
       setTimeout(() => otpRefs.current[0]?.focus(), 60);
     }
   }, [stage]);
@@ -101,9 +114,33 @@ export const AuthPage = () => {
     setStage('email');
     setDiscoveryStatus(null);
     setPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
     setOtpDigits(Array(OTP_LENGTH).fill(''));
     setErrorMsg('');
     setDevNotice('');
+  };
+
+  const enterForgotPasswordMode = () => {
+    setErrorMsg('');
+    setDevNotice('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setOtpDigits(Array(OTP_LENGTH).fill(''));
+    setStage('forgot');
+  };
+
+  const backToSignIn = () => {
+    setErrorMsg('');
+    setDevNotice('');
+    setPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setOtpDigits(Array(OTP_LENGTH).fill(''));
+    setAuthMode('login');
+    setStage('password');
   };
 
   const enterDirectMode = (targetMode) => {
@@ -284,7 +321,11 @@ export const AuthPage = () => {
       const focusIdx = Math.min(pasted.length, OTP_LENGTH - 1);
       otpRefs.current[focusIdx]?.focus();
       if (pasted.length === OTP_LENGTH) {
-        submitOtpCode(next.join(''));
+        if (stage === 'reset') {
+          setTimeout(() => newPasswordRef.current?.focus(), 30);
+        } else {
+          submitOtpCode(next.join(''));
+        }
       }
       return;
     }
@@ -297,7 +338,11 @@ export const AuthPage = () => {
     if (index < OTP_LENGTH - 1) {
       otpRefs.current[index + 1]?.focus();
     } else if (next.every((d) => d !== '')) {
-      submitOtpCode(next.join(''));
+      if (stage === 'reset') {
+        setTimeout(() => newPasswordRef.current?.focus(), 30);
+      } else {
+        submitOtpCode(next.join(''));
+      }
     }
   };
 
@@ -324,7 +369,11 @@ export const AuthPage = () => {
     const focusIdx = Math.min(digits.length, OTP_LENGTH - 1);
     otpRefs.current[focusIdx]?.focus();
     if (digits.length === OTP_LENGTH) {
-      submitOtpCode(next.join(''));
+      if (stage === 'reset') {
+        setTimeout(() => newPasswordRef.current?.focus(), 30);
+      } else {
+        submitOtpCode(next.join(''));
+      }
     }
   };
 
@@ -333,9 +382,10 @@ export const AuthPage = () => {
     setErrorMsg('');
     setIsSubmitting(true);
     try {
+      const activePurpose = stage === 'reset' ? 'reset_password' : otpPurpose;
       const res = await resendOtpCode({
         email: email.trim().toLowerCase(),
-        purpose: otpPurpose
+        purpose: activePurpose
       });
       setCooldown(RESEND_COOLDOWN_SEC);
       setOtpDigits(Array(OTP_LENGTH).fill(''));
@@ -354,10 +404,114 @@ export const AuthPage = () => {
     }
   };
 
+  const handleForgotPasswordSubmit = async (e) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+
+    setErrorMsg('');
+    setIsSubmitting(true);
+    try {
+      const res = await requestPasswordReset(cleanEmail);
+      setEmail(res?.email || cleanEmail);
+      setOtpPurpose('reset_password');
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+      setNewPassword('');
+      setConfirmPassword('');
+      setCooldown(RESEND_COOLDOWN_SEC);
+      setStage('reset');
+      toast.success('If an account exists, a 6-digit reset code has been sent to your email.');
+    } catch (err) {
+      const retrySec = err?.response?.data?.retryAfterSeconds;
+      if (retrySec) {
+        setCooldown(retrySec);
+      }
+      const detail = err?.response?.data?.detail || err.message || 'Could not send reset code.';
+      setErrorMsg(typeof detail === 'string' ? detail : 'Failed to send reset code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    const cleanEmail = email.trim().toLowerCase();
+    const code = otpDigits.join('');
+
+    if (!code || code.length !== OTP_LENGTH) {
+      setErrorMsg('Please enter all 6 digits of your reset verification code.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setErrorMsg('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMsg('Passwords do not match. Please verify both password fields.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await resetPassword({
+        email: cleanEmail,
+        otp: code,
+        newPassword
+      });
+      toast.success('Password reset successfully! This browser is now trusted for 7 days.');
+      navigate('/', { replace: true });
+    } catch (err) {
+      const detail = err?.response?.data?.detail || err.message || 'Password reset failed.';
+      setErrorMsg(typeof detail === 'string' ? detail : 'Password reset failed.');
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+      setTimeout(() => otpRefs.current[0]?.focus(), 50);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const renderOtpInputs = () => (
+    <div className="flex items-center justify-between gap-2" onPaste={handleOtpPaste}>
+      {otpDigits.map((digit, idx) => (
+        <input
+          key={idx}
+          ref={(el) => {
+            otpRefs.current[idx] = el;
+          }}
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          value={digit}
+          onChange={(e) => handleOtpChange(idx, e.target.value)}
+          onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+          aria-label={`OTP digit ${idx + 1}`}
+          className="w-11 h-13 sm:w-12 sm:h-14 text-center text-xl font-bold font-mono rounded-xl border border-base-300 bg-base-100 text-primary outline-none focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-600/20 transition-all"
+        />
+      ))}
+    </div>
+  );
+
   const pwStrength = getPasswordStrength(password);
+  const newPwStrength = getPasswordStrength(newPassword);
+  const passwordsMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
+  const isRecoveryFlow = stage === 'forgot' || stage === 'reset';
   const effectiveFlow = stage === 'otp' ? otpPurpose : authMode;
-  const stepTwoLabel = effectiveFlow === 'register' ? '2. CREATE ACCOUNT' : '2. SIGN IN';
-  const stepThreeLabel = effectiveFlow === 'register' ? '3. VERIFY EMAIL' : '3. VERIFY (IF NEW DEVICE)';
+  const stepTwoLabel = isRecoveryFlow
+    ? '2. RESET CODE'
+    : effectiveFlow === 'register'
+    ? '2. CREATE ACCOUNT'
+    : '2. SIGN IN';
+  const stepThreeLabel = isRecoveryFlow
+    ? '3. NEW PASSWORD'
+    : effectiveFlow === 'register'
+    ? '3. VERIFY EMAIL'
+    : '3. VERIFY (IF NEW DEVICE)';
 
   return (
     <div className="min-h-screen bg-base-200 flex items-center justify-center p-4 sm:p-8">
@@ -388,9 +542,9 @@ export const AuthPage = () => {
             <span className="text-base-content/25">&rarr;</span>
             <span
               className={
-                stage === 'password'
+                stage === 'password' || stage === 'forgot'
                   ? 'text-primary font-bold'
-                  : stage === 'otp'
+                  : stage === 'otp' || stage === 'reset'
                   ? 'text-accent'
                   : ''
               }
@@ -398,7 +552,7 @@ export const AuthPage = () => {
               {stepTwoLabel}
             </span>
             <span className="text-base-content/25">&rarr;</span>
-            <span className={stage === 'otp' ? 'text-primary font-bold' : ''}>
+            <span className={stage === 'otp' || stage === 'reset' ? 'text-primary font-bold' : ''}>
               {stepThreeLabel}
             </span>
           </div>
@@ -596,9 +750,20 @@ export const AuthPage = () => {
               )}
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70 block">
-                  Password
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70">
+                    Password
+                  </label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={enterForgotPasswordMode}
+                      className="text-xs font-semibold text-emerald-700 hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-base-content/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -708,25 +873,7 @@ export const AuthPage = () => {
               )}
 
               {/* 6 Individual Digit Inputs */}
-              <div className="flex items-center justify-between gap-2" onPaste={handleOtpPaste}>
-                {otpDigits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    ref={(el) => {
-                      otpRefs.current[idx] = el;
-                    }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    value={digit}
-                    onChange={(e) => handleOtpChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                    aria-label={`OTP digit ${idx + 1}`}
-                    className="w-11 h-13 sm:w-12 sm:h-14 text-center text-xl font-bold font-mono rounded-xl border border-base-300 bg-base-100 text-primary outline-none focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-600/20 transition-all"
-                  />
-                ))}
-              </div>
+              {renderOtpInputs()}
 
               <button
                 type="submit"
@@ -763,6 +910,219 @@ export const AuthPage = () => {
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend Code'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* FORGOT PASSWORD: REQUEST 6-DIGIT RESET CODE */}
+          {stage === 'forgot' && (
+            <form onSubmit={handleForgotPasswordSubmit} className="space-y-5">
+              <button
+                type="button"
+                onClick={backToSignIn}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-base-content/60 hover:text-primary"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Sign In</span>
+              </button>
+
+              <div className="space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent/10 text-accent text-[11px] font-semibold">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Account Recovery</span>
+                </div>
+                <h1 className="text-xl font-bold text-primary tracking-tight">
+                  Reset Password
+                </h1>
+                <p className="text-sm text-base-content/65 leading-relaxed">
+                  Confirm your account email and we&rsquo;ll send a 6-digit verification code to reset your password.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70 block">
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-base-content/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    autoFocus
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className={`${INPUT_CLASS} pl-10 pr-4`}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="btn btn-primary w-full rounded-xl font-semibold gap-2"
+              >
+                {isSubmitting ? (
+                  <span className="loading loading-spinner loading-sm" />
+                ) : (
+                  <>
+                    <span>Send 6-Digit Reset Code</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+
+              <div className="pt-3 border-t border-base-300 text-center text-xs text-base-content/65">
+                <button
+                  type="button"
+                  onClick={backToSignIn}
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Back to Sign In
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* VERIFY RESET CODE & SET NEW PASSWORD */}
+          {stage === 'reset' && (
+            <form onSubmit={handleResetPasswordSubmit} className="space-y-5">
+              <button
+                type="button"
+                onClick={backToSignIn}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-base-content/60 hover:text-primary"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Sign In</span>
+              </button>
+
+              <div className="space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent/10 text-accent text-[11px] font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Verify &amp; Set New Password</span>
+                </div>
+                <h1 className="text-xl font-bold text-primary tracking-tight">
+                  Create a new password
+                </h1>
+                <p className="text-sm text-base-content/65 leading-relaxed">
+                  Enter the 6-digit code sent to{' '}
+                  <strong className="text-primary">{email}</strong> and choose a new password.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70">
+                    6-Digit Reset Code
+                  </label>
+                  <button
+                    type="button"
+                    disabled={cooldown > 0 || isSubmitting}
+                    onClick={handleResendOtp}
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                      cooldown > 0
+                        ? 'text-base-content/40 cursor-not-allowed'
+                        : 'text-emerald-700 hover:underline'
+                    }`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend Code'}</span>
+                  </button>
+                </div>
+                {renderOtpInputs()}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70 block">
+                  New Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-base-content/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={newPasswordRef}
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Create a strong password (min 6 chars)"
+                    className={`${INPUT_CLASS} pl-10 pr-10`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-base-content/45 hover:text-primary"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {newPassword && (
+                  <p className={`text-[11px] font-medium ${newPwStrength.tone}`}>
+                    {newPwStrength.label}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70 block">
+                  Confirm New Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-base-content/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your new password"
+                    className={`${INPUT_CLASS} pl-10 pr-10 ${
+                      passwordsMismatch ? 'border-error focus:border-error focus:ring-error/20' : ''
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-base-content/45 hover:text-primary"
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {passwordsMismatch && (
+                  <p className="text-[11px] font-medium text-error">
+                    Passwords do not match.
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={
+                  isSubmitting ||
+                  otpDigits.some((d) => !d) ||
+                  newPassword.length < 6 ||
+                  newPassword !== confirmPassword
+                }
+                className="btn btn-primary w-full rounded-xl font-semibold gap-2"
+              >
+                {isSubmitting ? (
+                  <span className="loading loading-spinner loading-sm" />
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Reset Password &amp; Sign In</span>
+                  </>
+                )}
+              </button>
+
+              <div className="pt-2 border-t border-base-300 text-center text-xs text-base-content/65">
+                <button
+                  type="button"
+                  onClick={backToSignIn}
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Back to Sign In
                 </button>
               </div>
             </form>

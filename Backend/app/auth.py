@@ -276,20 +276,50 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -
         )
 
     safe_name = (full_name or "there").strip()
-    action_label = "Verify your NextJob AI account" if purpose == "register" else "Sign in to NextJob AI"
-    subject = (
-        f"{otp_code} is your NextJob AI verification code"
-        if purpose == "register"
-        else f"{otp_code} is your NextJob AI sign-in code"
-    )
+    is_reset = purpose == "reset_password"
+    if is_reset:
+        action_label = "Reset your NextJob password"
+        subject = "Reset your NextJob password — Verification Code"
+        intro_text = (
+            f"Hi {safe_name}, enter the 6-digit security code below to reset your password. "
+            f"For your protection, it expires in <strong>{OTP_EXPIRE_MINUTES} minutes</strong>."
+        )
+        security_note_plain = (
+            f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n\n"
+            f"SECURITY WARNING: Never share this code with anyone, including anyone claiming to represent NextJob AI. "
+            f"If you did not request a password reset, please ignore this email — your password will remain unchanged."
+        )
+        security_note_html = (
+            "<strong style=\"color:#B91C1C;\">Security Warning:</strong> Never share this verification code with anyone, "
+            "even if they claim to be from NextJob AI. If you didn&rsquo;t request a password reset, you can safely ignore "
+            "this email and your password will remain unchanged."
+        )
+    else:
+        action_label = "Verify your NextJob AI account" if purpose == "register" else "Sign in to NextJob AI"
+        subject = (
+            f"{otp_code} is your NextJob AI verification code"
+            if purpose == "register"
+            else f"{otp_code} is your NextJob AI sign-in code"
+        )
+        intro_text = (
+            f"Hi {safe_name}, enter the 6-digit verification code below to continue. "
+            f"For your protection, it expires in <strong>{OTP_EXPIRE_MINUTES} minutes</strong>."
+        )
+        security_note_plain = (
+            f"This code expires in {OTP_EXPIRE_MINUTES} minutes. Once verified, this browser will stay "
+            f"trusted for {TRUSTED_SESSION_DAYS} days.\n\n"
+            f"If you did not request this code, you can safely ignore this email."
+        )
+        security_note_html = (
+            f"Once verified, this browser will remain trusted for {TRUSTED_SESSION_DAYS} days. "
+            f"If you didn&rsquo;t initiate this request, you can ignore this email."
+        )
 
     plain_body = (
         f"Hi {safe_name},\n\n"
         f"Use the 6-digit security code below to {action_label.lower()}:\n\n"
         f"    {otp_code}\n\n"
-        f"This code expires in {OTP_EXPIRE_MINUTES} minutes. Once verified, this browser will stay "
-        f"trusted for {TRUSTED_SESSION_DAYS} days.\n\n"
-        f"If you did not request this code, you can safely ignore this email.\n\n"
+        f"{security_note_plain}\n\n"
         f"— NextJob AI Career Intelligence"
     )
 
@@ -309,7 +339,7 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -
                 {action_label}
               </h1>
               <p style="margin:0 0 24px 0;font-size:14px;line-height:1.6;color:#4B5563;">
-                Hi {safe_name}, enter the 6-digit verification code below to continue. For your protection, it expires in <strong>{OTP_EXPIRE_MINUTES} minutes</strong>.
+                {intro_text}
               </p>
               <div style="background:#FAFAFA;border:1px solid #E5E7EB;border-radius:12px;padding:20px;text-align:center;margin-bottom:24px;">
                 <span style="font-family:'SFMono-Regular',Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.35em;color:#111827;">
@@ -317,7 +347,7 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str) -
                 </span>
               </div>
               <p style="margin:0;font-size:12px;line-height:1.6;color:#6B7280;">
-                Once verified, this browser will remain trusted for {TRUSTED_SESSION_DAYS} days. If you didn&rsquo;t initiate this request, you can ignore this email.
+                {security_note_html}
               </p>
             </td>
           </tr>

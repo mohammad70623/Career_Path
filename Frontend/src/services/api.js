@@ -2064,6 +2064,21 @@ export const resendOtpCode = async ({ email, purpose }) => {
   return response.data;
 };
 
+export const requestPasswordReset = async (email) => {
+  const response = await apiClient.post('/api/auth/forgot-password', { email });
+  return response.data;
+};
+
+export const resetPassword = async ({ email, otp, newPassword, userAgent }) => {
+  const response = await apiClient.post('/api/auth/reset-password', {
+    email,
+    otp,
+    newPassword,
+    userAgent: userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  });
+  return response.data;
+};
+
 export const fetchCurrentUser = async () => {
   const response = await apiClient.get('/api/auth/me');
   return response.data;
@@ -2154,6 +2169,8 @@ export default {
   loginUser,
   verifyOtpCode,
   resendOtpCode,
+  requestPasswordReset,
+  resetPassword,
   fetchCurrentUser,
   updateSmtpSettings,
   fetchUserCv,

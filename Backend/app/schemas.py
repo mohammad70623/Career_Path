@@ -724,6 +724,19 @@ class ResendOtpRequest(BaseModel):
     purpose: str = Field(default="login")
 
 
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+    otp: str
+    newPassword: str
+    userAgent: Optional[str] = None
+
+
 class SmtpSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     smtpEmail: str = Field(default="", max_length=254)

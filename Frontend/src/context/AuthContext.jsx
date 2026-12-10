@@ -1,5 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { fetchCurrentUser } from '../services/api';
+import {
+  fetchCurrentUser,
+  requestPasswordReset as apiRequestPasswordReset,
+  resetPassword as apiResetPassword
+} from '../services/api';
 
 const TOKEN_KEY = 'nextjob_token';
 const DEVICE_TOKEN_KEY = 'nextjob_device_token';
@@ -67,6 +71,19 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   }, []);
 
+  const requestPasswordReset = useCallback(async (email) => {
+    return await apiRequestPasswordReset(email);
+  }, []);
+
+  const resetPassword = useCallback(
+    async ({ email, otp, newPassword }) => {
+      const res = await apiResetPassword({ email, otp, newPassword });
+      completeAuthSession(res);
+      return res;
+    },
+    [completeAuthSession]
+  );
+
   const refreshUser = useCallback(async () => {
     const activeToken = readStorage(TOKEN_KEY, '');
     if (!activeToken) {
@@ -117,6 +134,8 @@ export const AuthProvider = ({ children }) => {
     isAuthenticated: Boolean(token && user),
     isLoadingAuth,
     completeAuthSession,
+    requestPasswordReset,
+    resetPassword,
     refreshUser,
     logout
   };

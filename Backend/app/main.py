@@ -66,6 +66,8 @@ from app.schemas import (
     LoginRequest,
     VerifyOtpRequest,
     ResendOtpRequest,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
     SmtpSettingsRequest,
     UserCvSaveRequest,
     UserApplicationCreateRequest,
@@ -391,28 +393,31 @@ async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/auth/verify-otp")
-async def verify_otp_endpoint(
-    req: VerifyOtpRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Stage 3 OTP Verification: validates 6-digit code and creates a 7-day TrustedDeviceSession."""
-    clean_email = str(req.email).strip().lower()
-    user = _find_user_by_email(db, clean_email)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Account not found.",
-        )
+def _check_otp_cooldown(user: User, now: datetime) -> Optional[JSONResponse]:
+    """Enforce OTP_COOLDOWN_SECONDS between consecutive OTP dispatches."""
+    if user.otp_last_sent_at is not None:
+        elapsed = (now - ensure_utc(user.otp_last_sent_at)).total_seconds()
+        if elapsed < OTP_COOLDOWN_SECONDS:
+            retry_after = max(1, math.ceil(OTP_COOLDOWN_SECONDS - elapsed))
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    "detail": f"Please wait {retry_after}s before requesting a new verification code.",
+                    "retryAfterSeconds": retry_after,
+                },
+            )
+    return None
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account has been deactivated.",
-        )
 
-    now = utc_now()
+def _validate_and_clear_otp(
+    db: Session,
+    user: User,
+    raw_otp: str,
+    expected_purpose: str,
+    now: datetime,
+    strict_purpose: bool = False,
+) -> None:
+    """Validate an active OTP against expiry, attempt limits, purpose, and hash."""
     if not user.otp_code_hash or not user.otp_expires_at:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -439,13 +444,18 @@ async def verify_otp_endpoint(
             detail="Verification code has expired. Please request a new code.",
         )
 
-    if user.otp_purpose and req.purpose and user.otp_purpose != req.purpose:
+    if strict_purpose and user.otp_purpose != expected_purpose:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active password reset code found. Please request a new code.",
+        )
+    if not strict_purpose and user.otp_purpose and expected_purpose and user.otp_purpose != expected_purpose:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Verification purpose mismatch. Please request a fresh code.",
         )
 
-    if not verify_secret(req.otp.strip(), user.otp_code_hash):
+    if not verify_secret((raw_otp or "").strip(), user.otp_code_hash):
         user.otp_attempts = (user.otp_attempts or 0) + 1
         remaining = max(0, OTP_MAX_ATTEMPTS - user.otp_attempts)
         if user.otp_attempts >= OTP_MAX_ATTEMPTS:
@@ -463,16 +473,23 @@ async def verify_otp_endpoint(
             detail=f"Invalid verification code. {remaining} attempt(s) remaining.",
         )
 
-    # Valid OTP: verify user, clear OTP fields, and create 7-day trusted session
-    user.is_verified = True
     user.otp_code_hash = None
     user.otp_expires_at = None
     user.otp_attempts = 0
     user.otp_purpose = None
 
+
+def _issue_trusted_session_response(
+    db: Session,
+    user: User,
+    request: Request,
+    req_user_agent: Optional[str],
+    now: datetime,
+) -> dict:
+    """Create a fresh TrustedDeviceSession, commit DB state, and return JWT + session payload."""
     raw_device_token = generate_device_token()
     trusted_until = now + timedelta(days=TRUSTED_SESSION_DAYS)
-    user_agent = (req.userAgent or request.headers.get("user-agent") or "")[:300] or None
+    user_agent = (req_user_agent or request.headers.get("user-agent") or "")[:300] or None
 
     trusted_session = TrustedDeviceSession(
         user_id=user.id,
@@ -496,6 +513,107 @@ async def verify_otp_endpoint(
     }
 
 
+@app.post("/api/auth/verify-otp")
+async def verify_otp_endpoint(
+    req: VerifyOtpRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Stage 3 OTP Verification: validates 6-digit code and creates a 7-day TrustedDeviceSession."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found.",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
+
+    now = utc_now()
+    _validate_and_clear_otp(db, user, req.otp, req.purpose, now, strict_purpose=False)
+    user.is_verified = True
+    return _issue_trusted_session_response(db, user, request, req.userAgent, now)
+
+
+@app.post("/api/auth/forgot-password")
+async def forgot_password_endpoint(req: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Initiates OTP-based password recovery while preventing email enumeration."""
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+
+    if user is not None and user.is_active:
+        now = utc_now()
+        cooldown_resp = _check_otp_cooldown(user, now)
+        if cooldown_resp is not None:
+            return cooldown_resp
+
+        otp = generate_otp()
+        user.otp_code_hash = hash_secret(otp)
+        user.otp_purpose = "reset_password"
+        user.otp_expires_at = now + timedelta(minutes=OTP_EXPIRE_MINUTES)
+        user.otp_attempts = 0
+        user.otp_last_sent_at = now
+
+        try:
+            await asyncio.to_thread(send_otp_email, user.email, user.full_name, otp, "reset_password")
+        except Exception:
+            db.rollback()
+            raise
+
+        db.commit()
+
+    return {
+        "message": "If an account exists for this email, a 6-digit password reset code has been sent.",
+        "email": clean_email,
+    }
+
+
+@app.post("/api/auth/reset-password")
+async def reset_password_endpoint(
+    req: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Validates password reset OTP, updates password, revokes all old trusted devices, and signs in."""
+    if len(req.newPassword or "") < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be at least 6 characters.",
+        )
+
+    clean_email = str(req.email).strip().lower()
+    user = _find_user_by_email(db, clean_email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found.",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
+
+    now = utc_now()
+    _validate_and_clear_otp(db, user, req.otp, "reset_password", now, strict_purpose=True)
+
+    user.hashed_password = hash_secret(req.newPassword)
+    user.is_verified = True
+
+    # Revoke all existing trusted devices so stale browsers are re-challenged after password reset
+    db.query(TrustedDeviceSession).filter(TrustedDeviceSession.user_id == user.id).delete(
+        synchronize_session=False
+    )
+
+    return _issue_trusted_session_response(db, user, request, req.userAgent, now)
+
+
 @app.post("/api/auth/resend-otp")
 async def resend_otp_endpoint(req: ResendOtpRequest, db: Session = Depends(get_db)):
     """Resends a fresh 6-digit OTP subject to a strict 60-second cooldown."""
@@ -507,20 +625,22 @@ async def resend_otp_endpoint(req: ResendOtpRequest, db: Session = Depends(get_d
             detail="No account found with this email.",
         )
 
-    now = utc_now()
-    if user.otp_last_sent_at is not None:
-        elapsed = (now - ensure_utc(user.otp_last_sent_at)).total_seconds()
-        if elapsed < OTP_COOLDOWN_SECONDS:
-            retry_after = max(1, math.ceil(OTP_COOLDOWN_SECONDS - elapsed))
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={
-                    "detail": f"Please wait {retry_after}s before requesting a new verification code.",
-                    "retryAfterSeconds": retry_after,
-                },
-            )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
 
-    resolved_purpose = req.purpose if req.purpose in ("register", "login") else ("login" if user.is_verified else "register")
+    now = utc_now()
+    cooldown_resp = _check_otp_cooldown(user, now)
+    if cooldown_resp is not None:
+        return cooldown_resp
+
+    resolved_purpose = (
+        req.purpose
+        if req.purpose in ("register", "login", "reset_password")
+        else ("login" if user.is_verified else "register")
+    )
     otp = generate_otp()
     user.otp_code_hash = hash_secret(otp)
     user.otp_purpose = resolved_purpose
