@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 backend_root = Path(__file__).resolve().parent.parent
 load_dotenv(backend_root / ".env")
 
-from app.database import Base, engine, get_db
+from app.database import Base, SessionLocal, engine, get_db
 from app.models import CVProfileRecord, JobApplicationRecord, TrustedDeviceSession, User
 from app.auth import (
     OTP_COOLDOWN_SECONDS,
@@ -34,6 +34,7 @@ from app.auth import (
     get_optional_current_user,
     hash_device_token,
     hash_secret,
+    require_admin,
     send_otp_email,
     serialize_user,
     utc_now,
@@ -72,6 +73,7 @@ from app.schemas import (
     UserCvSaveRequest,
     UserApplicationCreateRequest,
     UserApplicationStatusPatchRequest,
+    AdminUserUpdateRequest,
 )
 from app.services.cv_parser import (
     extract_text_from_file,
@@ -119,11 +121,56 @@ def _run_safe_user_migrations() -> None:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
 
 
+def _get_admin_emails() -> set[str]:
+    """Parse ADMIN_EMAILS from environment, defaulting to mohammad70623@gmail.com."""
+    raw = (os.getenv("ADMIN_EMAILS") or "mohammad70623@gmail.com").strip()
+    if not raw:
+        raw = "mohammad70623@gmail.com"
+    return {email.strip().lower() for email in raw.split(",") if email.strip()}
+
+
+def sync_admin_roles(db: Session) -> None:
+    """Ensure configured ADMIN_EMAILS users hold role='admin' and is_verified=True in PostgreSQL."""
+    admin_emails = _get_admin_emails()
+    changed = False
+
+    if admin_emails:
+        matched_admins = (
+            db.query(User)
+            .filter(func.lower(User.email).in_(admin_emails))
+            .all()
+        )
+        for admin_user in matched_admins:
+            if admin_user.role != "admin":
+                admin_user.role = "admin"
+                changed = True
+            if not admin_user.is_verified:
+                admin_user.is_verified = True
+                changed = True
+
+    invalid_role_users = (
+        db.query(User)
+        .filter((User.role.is_(None)) | (~User.role.in_(("admin", "user"))))
+        .all()
+    )
+    for usr in invalid_role_users:
+        usr.role = "user"
+        changed = True
+
+    if changed:
+        db.commit()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Create database tables and run safe column migrations on application startup."""
+    """Create database tables, run safe migrations, and sync RBAC admin roles on startup."""
     Base.metadata.create_all(bind=engine)
     _run_safe_user_migrations()
+    db = SessionLocal()
+    try:
+        sync_admin_roles(db)
+    finally:
+        db.close()
     yield
 
 
@@ -267,7 +314,7 @@ async def register_endpoint(req: RegisterRequest, db: Session = Depends(get_db))
             full_name=clean_name,
             email=clean_email,
             hashed_password=hashed_pw,
-            role="user",
+            role="admin" if clean_email in _get_admin_emails() else "user",
             is_active=True,
             is_verified=False,
         )
@@ -275,6 +322,8 @@ async def register_endpoint(req: RegisterRequest, db: Session = Depends(get_db))
     else:
         user.full_name = clean_name
         user.hashed_password = hashed_pw
+        if clean_email in _get_admin_emails():
+            user.role = "admin"
 
     user.otp_code_hash = hashed_otp
     user.otp_purpose = "register"
@@ -320,6 +369,9 @@ async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated.",
         )
+
+    sync_admin_roles(db)
+    db.refresh(user)
 
     now = utc_now()
 
@@ -537,6 +589,7 @@ async def verify_otp_endpoint(
     now = utc_now()
     _validate_and_clear_otp(db, user, req.otp, req.purpose, now, strict_purpose=False)
     user.is_verified = True
+    sync_admin_roles(db)
     return _issue_trusted_session_response(db, user, request, req.userAgent, now)
 
 
@@ -605,6 +658,7 @@ async def reset_password_endpoint(
 
     user.hashed_password = hash_secret(req.newPassword)
     user.is_verified = True
+    sync_admin_roles(db)
 
     # Revoke all existing trusted devices so stale browsers are re-challenged after password reset
     db.query(TrustedDeviceSession).filter(TrustedDeviceSession.user_id == user.id).delete(
@@ -670,6 +724,8 @@ async def auth_me_endpoint(
     db: Session = Depends(get_db),
 ):
     """Returns the currently authenticated user profile and trusted session status."""
+    sync_admin_roles(db)
+    db.refresh(current_user)
     user_data = serialize_user(current_user)
     device_token = (request.headers.get("x-device-token") or "").strip()
     trusted_until = None
@@ -724,6 +780,182 @@ async def update_smtp_settings_endpoint(
         "message": "Personal sender email settings encrypted and saved.",
         "user": serialize_user(current_user),
     }
+
+
+# ============================================================================
+# Administrator RBAC Management & Platform Telemetry Routes (Neon PostgreSQL)
+# ============================================================================
+
+def _serialize_admin_user(user: User, cv_count: int = 0, app_count: int = 0) -> dict:
+    return {
+        "id": user.id,
+        "fullName": user.full_name,
+        "email": user.email,
+        "role": user.role,
+        "isVerified": bool(user.is_verified),
+        "isActive": bool(user.is_active),
+        "hasSmtpConfigured": bool(user.smtp_email and user.encrypted_smtp_password),
+        "cvCount": cv_count,
+        "applicationCount": app_count,
+        "createdAt": ensure_utc(user.created_at).isoformat() if user.created_at else None,
+    }
+
+
+@app.get("/api/admin/stats")
+async def admin_stats_endpoint(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Returns platform-wide user, CV, and job application KPI counts."""
+    total_users = db.query(func.count(User.id)).scalar() or 0
+    verified_users = db.query(func.count(User.id)).filter(User.is_verified.is_(True)).scalar() or 0
+    active_users = db.query(func.count(User.id)).filter(User.is_active.is_(True)).scalar() or 0
+    admin_count = db.query(func.count(User.id)).filter(User.role == "admin").scalar() or 0
+    total_cv_profiles = db.query(func.count(CVProfileRecord.id)).scalar() or 0
+    total_applications = db.query(func.count(JobApplicationRecord.id)).scalar() or 0
+
+    return {
+        "totalUsers": int(total_users),
+        "verifiedUsers": int(verified_users),
+        "activeUsers": int(active_users),
+        "adminCount": int(admin_count),
+        "totalCvProfiles": int(total_cv_profiles),
+        "totalApplications": int(total_applications),
+    }
+
+
+@app.get("/api/admin/users")
+async def admin_users_endpoint(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Returns all registered users ordered newest-first with CV & application counts."""
+    users = db.query(User).order_by(User.created_at.desc(), User.id.desc()).all()
+
+    cv_counts = dict(
+        db.query(CVProfileRecord.user_id, func.count(CVProfileRecord.id))
+        .group_by(CVProfileRecord.user_id)
+        .all()
+    )
+    app_counts = dict(
+        db.query(JobApplicationRecord.user_id, func.count(JobApplicationRecord.id))
+        .group_by(JobApplicationRecord.user_id)
+        .all()
+    )
+
+    return {
+        "users": [
+            _serialize_admin_user(
+                u,
+                cv_count=int(cv_counts.get(u.id, 0)),
+                app_count=int(app_counts.get(u.id, 0)),
+            )
+            for u in users
+        ]
+    }
+
+
+@app.patch("/api/admin/users/{user_id}")
+async def admin_update_user_endpoint(
+    user_id: int,
+    req: AdminUserUpdateRequest,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Updates a user's RBAC role or active status, revoking trusted sessions on suspension."""
+    target_user = db.query(User).filter(User.id == user_id).first()
+    if target_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
+    if target_user.id == admin_user.id:
+        if req.role is not None and req.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot demote your own administrator account.",
+            )
+        if req.isActive is not None and not req.isActive:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot suspend your own administrator account.",
+            )
+
+    if req.role is not None:
+        target_user.role = req.role
+    if req.isActive is not None:
+        target_user.is_active = req.isActive
+        if not req.isActive:
+            db.query(TrustedDeviceSession).filter(
+                TrustedDeviceSession.user_id == target_user.id
+            ).delete(synchronize_session=False)
+
+    db.commit()
+    db.refresh(target_user)
+
+    cv_count = db.query(func.count(CVProfileRecord.id)).filter(CVProfileRecord.user_id == target_user.id).scalar() or 0
+    app_count = db.query(func.count(JobApplicationRecord.id)).filter(JobApplicationRecord.user_id == target_user.id).scalar() or 0
+    return {"user": _serialize_admin_user(target_user, int(cv_count), int(app_count))}
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def admin_delete_user_endpoint(
+    user_id: int,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Deletes a non-self user and all associated sessions, CV records, and applications."""
+    target_user = db.query(User).filter(User.id == user_id).first()
+    if target_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
+    if target_user.id == admin_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot delete your own administrator account.",
+        )
+
+    db.query(TrustedDeviceSession).filter(TrustedDeviceSession.user_id == target_user.id).delete(
+        synchronize_session=False
+    )
+    db.query(CVProfileRecord).filter(CVProfileRecord.user_id == target_user.id).delete(
+        synchronize_session=False
+    )
+    db.query(JobApplicationRecord).filter(JobApplicationRecord.user_id == target_user.id).delete(
+        synchronize_session=False
+    )
+    db.delete(target_user)
+    db.commit()
+    return {"status": "deleted", "deletedUserId": user_id}
+
+
+@app.get("/api/admin/applications")
+async def admin_applications_endpoint(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Returns the latest 50 platform-wide job applications joined with applicant details."""
+    rows = (
+        db.query(JobApplicationRecord, User)
+        .join(User, JobApplicationRecord.user_id == User.id)
+        .order_by(JobApplicationRecord.created_at.desc(), JobApplicationRecord.id.desc())
+        .limit(50)
+        .all()
+    )
+
+    applications = []
+    for rec, applicant in rows:
+        item = _serialize_application(rec)
+        item["userId"] = applicant.id
+        item["applicantName"] = applicant.full_name
+        item["applicantEmail"] = applicant.email
+        applications.append(item)
+
+    return {"applications": applications}
 
 
 # ============================================================================

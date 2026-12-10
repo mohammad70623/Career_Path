@@ -27,6 +27,7 @@ import { LiveJobsPage } from './pages/LiveJobsPage';
 import { SkillGapPage } from './pages/SkillGapPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AdminPage } from './pages/AdminPage';
 
 /**
  * Reusable luxury-styled placeholder view for testing routing & theme foundation.
@@ -258,6 +259,37 @@ const RadarProgressView = () => (
   />
 );
 
+const RoleBasedHome = () => {
+  const { user } = useAuth();
+  return user?.role === 'admin' ? <AdminPage /> : <DashboardPage />;
+};
+
+const AdminRoute = ({ children }) => {
+  const { isAuthenticated, isLoadingAuth, user } = useAuth();
+  const location = useLocation();
+
+  if (isLoadingAuth) {
+    return (
+      <div className="min-h-screen bg-base-200 flex flex-col items-center justify-center gap-3 text-base-content/70">
+        <span className="loading loading-spinner loading-md text-primary" />
+        <p className="text-xs font-semibold uppercase tracking-wider">
+          Verifying administrator access...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  if (user?.role !== 'admin') {
+    return <Navigate to="/" replace />;
+  }
+
+  return children || <AdminPage />;
+};
+
 const ProtectedShell = () => {
   const { isAuthenticated, isLoadingAuth } = useAuth();
   const location = useLocation();
@@ -302,7 +334,15 @@ export function App() {
 
             {/* Protected Workspace Routes */}
             <Route element={<ProtectedShell />}>
-              <Route path="/" element={<DashboardPage />} />
+              <Route path="/" element={<RoleBasedHome />} />
+              <Route
+                path="/admin"
+                element={
+                  <AdminRoute>
+                    <AdminPage />
+                  </AdminRoute>
+                }
+              />
               <Route path="/my-cv" element={<MyCVPage />} />
               <Route path="/career-paths" element={<CareerPathsPage />} />
               <Route path="/jobs" element={<LiveJobsPage />} />

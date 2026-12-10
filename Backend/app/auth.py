@@ -213,6 +213,16 @@ def get_optional_current_user(
         return None
 
 
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Strict RBAC dependency guard allowing only active administrator accounts."""
+    if not current_user.is_active or (current_user.role or "").strip().lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required.",
+        )
+    return current_user
+
+
 def resolve_smtp_env_config() -> Tuple[str, int, str, str]:
     """
     Resolve SMTP host, port, username, and password from environment variables,

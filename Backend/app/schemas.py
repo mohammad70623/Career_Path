@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Literal, Optional, Any, Union
 from pydantic import BaseModel, EmailStr, Field, model_validator, ConfigDict
 
 class ExperienceItem(BaseModel):
@@ -772,3 +772,9 @@ class UserApplicationCreateRequest(BaseModel):
 class UserApplicationStatusPatchRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     status: str = Field(..., min_length=1, max_length=80)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    role: Optional[Literal["user", "admin"]] = None
+    isActive: Optional[bool] = None

@@ -2121,6 +2121,31 @@ export const patchUserApplicationStatus = async (appId, status) => {
   return response.data;
 };
 
+export const fetchAdminStats = async () => {
+  const response = await apiClient.get('/api/admin/stats');
+  return response.data;
+};
+
+export const fetchAdminUsers = async () => {
+  const response = await apiClient.get('/api/admin/users');
+  return response.data;
+};
+
+export const updateAdminUser = async (userId, payload) => {
+  const response = await apiClient.patch(`/api/admin/users/${userId}`, payload);
+  return response.data;
+};
+
+export const deleteAdminUser = async (userId) => {
+  const response = await apiClient.delete(`/api/admin/users/${userId}`);
+  return response.data;
+};
+
+export const fetchAdminApplications = async () => {
+  const response = await apiClient.get('/api/admin/applications');
+  return response.data;
+};
+
 /**
  * HITL Playwright Portal Auto-Filler: launches visible Chromium on backend and populates
  * portal inputs + attaches CV PDF, leaving the browser open for manual inspection & Submit.
@@ -2177,5 +2202,10 @@ export default {
   saveUserCv,
   fetchUserApplications,
   createUserApplication,
-  patchUserApplicationStatus
+  patchUserApplicationStatus,
+  fetchAdminStats,
+  fetchAdminUsers,
+  updateAdminUser,
+  deleteAdminUser,
+  fetchAdminApplications
 };

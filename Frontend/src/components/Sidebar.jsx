@@ -67,6 +67,11 @@ const NAV_ITEMS = [
 export const Sidebar = () => {
   const navigate = useNavigate();
   const { user, hasTrustedDeviceSession, logout } = useAuth();
+  const isAdmin = user?.role === 'admin';
+
+  const navItems = NAV_ITEMS.map((item) =>
+    item.to === '/' && isAdmin ? { ...item, label: 'Admin Dashboard' } : item
+  );
 
   const handleLogout = () => {
     logout();
@@ -100,7 +105,7 @@ export const Sidebar = () => {
 
         {/* Navigation Links */}
         <nav className="p-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -140,6 +145,11 @@ export const Sidebar = () => {
                 <ShieldCheck className="w-3.5 h-3.5" />
                 {hasTrustedDeviceSession ? 'Trusted 7d Session' : 'Verified Session'}
               </span>
+              {isAdmin && (
+                <span className="badge badge-xs bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold tracking-wider px-1.5 py-2">
+                  ADMIN
+                </span>
+              )}
             </div>
 
             <div className="min-w-0">
