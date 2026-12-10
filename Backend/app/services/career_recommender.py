@@ -15,7 +15,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import joblib
 import numpy as np
-import pandas as pd
 from scipy.sparse import hstack
 
 from app import career_utils as _career_utils_mod
@@ -708,11 +707,11 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
 
     skills_found, raw_skills, degrees_found, cleaned_full = _extract_cv_features(cv, art)
 
-    row = pd.DataFrame([{
-        "extracted_skills": ", ".join(skills_found),
-        "education_degree": ", ".join(degrees_found),
-        "core_responsibilities": cleaned_full,
-    }])
+    row = {
+        "extracted_skills": [", ".join(skills_found)],
+        "education_degree": [", ".join(degrees_found)],
+        "core_responsibilities": [cleaned_full],
+    }
 
     parts = []
     for key, w in art["weights"].items():

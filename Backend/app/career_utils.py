@@ -5,7 +5,6 @@ import os
 import re
 import joblib
 import numpy as np
-import pandas as pd
 from scipy.sparse import hstack
 
 MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "career_model.joblib")
@@ -103,11 +102,11 @@ def predict_cv_text(raw_text, top_n=3, model_path=MODEL_FILE):
     skills_found = find_terms(text, art["skill_vocab"])
     degrees_found = find_terms(text, art["degree_vocab"])
 
-    row = pd.DataFrame([{
-        "extracted_skills": ", ".join(skills_found),
-        "education_degree": ", ".join(degrees_found),
-        "core_responsibilities": text,
-    }])
+    row = {
+        "extracted_skills": [", ".join(skills_found)],
+        "education_degree": [", ".join(degrees_found)],
+        "core_responsibilities": [text],
+    }
 
     parts = []
     for key, w in art["weights"].items():
