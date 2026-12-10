@@ -1,13 +1,19 @@
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import FastAPI, UploadFile, File, HTTPException, status
+from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
+from sqlalchemy.orm import Session
 
 # Explicitly load .env from Backend root
 backend_root = Path(__file__).resolve().parent.parent
 load_dotenv(backend_root / ".env")
+
+from app.database import Base, engine, get_db
+import app.models  # noqa: F401 - register ORM models before create_all
 
 from app.schemas import (
     CVProfile,
@@ -44,10 +50,18 @@ from app.services.skill_gap_service import generate_role_roadmap
 from app.services.apply_service import analyze_and_draft_application, send_application_email
 from app.services.portal_autofill_service import autofill_portal_form
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Create database tables on application startup."""
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
 app = FastAPI(
     title="NextJob AI Career Engine",
     description="Enterprise FastAPI backend with Custom ML Career Path Predictor, ML Fraud Guard, and CV Intelligence",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Configure CORS for local development across Vite ports
@@ -86,6 +100,26 @@ async def health_check():
         "openai_configured": bool(os.getenv("OPENAI_API_KEY")),
         "tavily_configured": bool(os.getenv("TAVILY_API_KEY"))
     }
+
+
+@app.get("/api/db/health")
+async def db_health_check(db: Session = Depends(get_db)):
+    """
+    Verifies live database connectivity via SELECT 1 and inspects available tables.
+    """
+    try:
+        db.execute(text("SELECT 1"))
+        tables = sorted(inspect(engine).get_table_names())
+        return {
+            "status": "connected",
+            "dialect": engine.dialect.name,
+            "tables": tables,
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Database health check failed: {str(e)}",
+        )
 
 @app.post("/api/cv/parse", response_model=CVProfile)
 async def parse_cv_endpoint(file: UploadFile = File(...)):

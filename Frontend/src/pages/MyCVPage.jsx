@@ -426,7 +426,7 @@ export const MyCVPage = () => {
     }
 
     try {
-      setUploadStep('OpenAI GPT-4o-mini structuring career & academic hierarchy...');
+      setUploadStep('Organizing your academic and work history. This usually takes a few seconds');
       const parsed = await parseCVFile(file);
 
       // Normalize structured experience
