@@ -149,8 +149,9 @@ def serialize_user(user: User) -> Dict[str, Any]:
         "role": user.role,
         "isActive": bool(user.is_active),
         "isVerified": bool(user.is_verified),
-        "smtpEmail": user.smtp_email or "",
-        "smtpConfigured": bool(user.smtp_email and user.encrypted_smtp_password),
+        "googleGmailEnabled": bool(user.google_gmail_enabled and user.encrypted_google_refresh_token),
+        "hasGoogleAuth": bool(user.google_id),
+        "lastLoginAt": ensure_utc(user.last_login_at).isoformat() if user.last_login_at else None,
         "createdAt": ensure_utc(user.created_at).isoformat() if user.created_at else None,
     }
 

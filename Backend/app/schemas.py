@@ -737,12 +737,6 @@ class ResetPasswordRequest(BaseModel):
     userAgent: Optional[str] = None
 
 
-class SmtpSettingsRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    smtpEmail: str = Field(default="", max_length=254)
-    smtpAppPassword: Optional[str] = Field(default=None, max_length=256)
-
-
 class UserCvSaveRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     profile: Dict[str, Any]

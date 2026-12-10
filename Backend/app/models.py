@@ -28,6 +28,10 @@ class User(Base):
     otp_purpose = Column(String, nullable=True)  # "register" or "login"
     smtp_email = Column(String, nullable=True)
     encrypted_smtp_password = Column(String, nullable=True)
+    google_id = Column(String, nullable=True, unique=True, index=True)
+    encrypted_google_refresh_token = Column(Text, nullable=True)
+    google_gmail_enabled = Column(Boolean, default=False, nullable=False)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
 
     cv_profile = relationship(

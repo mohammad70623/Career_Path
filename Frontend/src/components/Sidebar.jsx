@@ -9,7 +9,6 @@ import {
   Send,
   MessagesSquare,
   Radar,
-  Settings,
   LogOut,
   Sparkles
 } from 'lucide-react';
@@ -56,11 +55,6 @@ const NAV_ITEMS = [
     to: '/radar-progress',
     label: 'Radar & Progress',
     icon: Radar
-  },
-  {
-    to: '/settings',
-    label: 'Settings',
-    icon: Settings
   }
 ];
 

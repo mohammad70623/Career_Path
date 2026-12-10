@@ -12,10 +12,11 @@ import asyncio
 import base64
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from email.utils import formataddr
 import os
 import re
 import socket
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from fpdf import FPDF
 from langchain_openai import ChatOpenAI
@@ -473,16 +474,19 @@ def _smtp_dispatch_sync(
     dispatch_smtp_message(smtp_host, smtp_port, smtp_user, smtp_pass, msg)
 
 
-async def send_application_email(req: ExecuteApplyRequest) -> ExecuteApplyResponse:
+async def send_application_email(
+    req: ExecuteApplyRequest,
+    sender_display_name: Optional[str] = None,
+) -> ExecuteApplyResponse:
     """
-    Executes the HITL-approved job application email dispatch with attached CV PDF.
-    Accepts dynamic per-user sender credentials (req.senderEmail, req.senderPassword, req.replyToEmail)
-    for RBAC readiness, falling back to environment SMTP_USER / SMTP_PASSWORD in single-user mode.
+    Executes the HITL-approved job application email dispatch with attached CV PDF
+    via platform SMTP relay (setting From display name and Reply-To when provided).
     """
     smtp_host, smtp_port, default_user, default_pass = resolve_smtp_env_config()
     smtp_user = (req.senderEmail or "").strip() or default_user
     smtp_pass = (req.senderPassword or "").replace(" ", "").strip() or default_pass
     reply_to = (req.replyToEmail or "").strip() or smtp_user
+    from_header = formataddr((sender_display_name, smtp_user)) if sender_display_name else smtp_user
 
     pdf_bytes, filename = resolve_cv_pdf(req.cv, req.cvPdfBase64, req.cvFileName)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -490,7 +494,7 @@ async def send_application_email(req: ExecuteApplyRequest) -> ExecuteApplyRespon
 
     if smtp_user and smtp_pass and to_email:
         msg = EmailMessage()
-        msg["From"] = smtp_user
+        msg["From"] = from_header
         msg["To"] = to_email
         msg["Reply-To"] = reply_to
         msg["Subject"] = (req.subject or f"Application for {req.jobTitle or 'Open Role'}").strip()
@@ -508,11 +512,11 @@ async def send_application_email(req: ExecuteApplyRequest) -> ExecuteApplyRespon
             )
             return ExecuteApplyResponse(
                 status="sent",
-                sentFrom=smtp_user,
+                sentFrom=from_header,
                 sentTo=to_email,
                 attachedFileName=filename,
                 sentAt=now_iso,
-                message=f"Application email sent cleanly from {smtp_user} to {to_email} with {filename} attached.",
+                message=f"Application email sent cleanly via NextJob Relay ({smtp_user}, replies route to {reply_to}) to {to_email} with {filename} attached.",
                 generatedPdfBase64="",
             )
         except Exception as exc:

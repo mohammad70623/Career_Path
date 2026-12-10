@@ -2084,11 +2084,8 @@ export const fetchCurrentUser = async () => {
   return response.data;
 };
 
-export const updateSmtpSettings = async ({ smtpEmail, smtpAppPassword }) => {
-  const response = await apiClient.put('/api/auth/smtp-settings', {
-    smtpEmail,
-    smtpAppPassword
-  });
+export const getGoogleAuthUrl = async () => {
+  const response = await apiClient.get('/api/auth/google/login');
   return response.data;
 };
 
@@ -2197,7 +2194,7 @@ export default {
   requestPasswordReset,
   resetPassword,
   fetchCurrentUser,
-  updateSmtpSettings,
+  getGoogleAuthUrl,
   fetchUserCv,
   saveUserCv,
   fetchUserApplications,

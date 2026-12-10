@@ -1,15 +1,18 @@
 import asyncio
+import base64
 import json
 import math
 import os
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session
 
@@ -25,6 +28,7 @@ from app.auth import (
     OTP_MAX_ATTEMPTS,
     TRUSTED_SESSION_DAYS,
     create_access_token,
+    decode_access_token,
     decrypt_secret,
     encrypt_secret,
     ensure_utc,
@@ -39,6 +43,12 @@ from app.auth import (
     serialize_user,
     utc_now,
     verify_secret,
+)
+from app.google_gmail import (
+    exchange_code_for_tokens,
+    fetch_google_userinfo,
+    get_google_auth_url,
+    send_via_gmail_api,
 )
 
 from app.schemas import (
@@ -69,7 +79,6 @@ from app.schemas import (
     ResendOtpRequest,
     ForgotPasswordRequest,
     ResetPasswordRequest,
-    SmtpSettingsRequest,
     UserCvSaveRequest,
     UserApplicationCreateRequest,
     UserApplicationStatusPatchRequest,
@@ -86,11 +95,15 @@ from app.services.career_recommender import predict_career_paths
 from app.services.fraud_detector import evaluate_job_fraud
 from app.services.job_search_service import fetch_and_verify_live_jobs
 from app.services.skill_gap_service import generate_role_roadmap
-from app.services.apply_service import analyze_and_draft_application, send_application_email
+from app.services.apply_service import (
+    analyze_and_draft_application,
+    resolve_cv_pdf,
+    send_application_email,
+)
 from app.services.portal_autofill_service import autofill_portal_form
 
 def _run_safe_user_migrations() -> None:
-    """Safely add OTP/verification columns to existing users tables without dropping data."""
+    """Safely add OTP, verification, and Google OAuth columns to existing users tables without dropping data."""
     dialect = engine.dialect.name
     with engine.begin() as conn:
         if dialect == "postgresql":
@@ -101,6 +114,11 @@ def _run_safe_user_migrations() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_attempts INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_last_sent_at TIMESTAMPTZ",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_purpose VARCHAR",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_id ON users (google_id)",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS encrypted_google_refresh_token TEXT",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_gmail_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
             ]
             for stmt in statements:
                 conn.execute(text(stmt))
@@ -115,10 +133,15 @@ def _run_safe_user_migrations() -> None:
                 "otp_attempts": "INTEGER NOT NULL DEFAULT 0",
                 "otp_last_sent_at": "DATETIME",
                 "otp_purpose": "TEXT",
+                "google_id": "TEXT",
+                "encrypted_google_refresh_token": "TEXT",
+                "google_gmail_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+                "last_login_at": "DATETIME",
             }
             for col_name, col_def in sqlite_cols.items():
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_id ON users (google_id)"))
 
 
 def _get_admin_emails() -> set[str]:
@@ -410,6 +433,9 @@ async def login_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
             .first()
         )
         if trusted is not None and ensure_utc(trusted.trusted_until) > now:
+            user.last_login_at = now
+            db.commit()
+            db.refresh(user)
             access_token = create_access_token(
                 {"sub": str(user.id), "email": user.email, "role": user.role}
             )
@@ -543,6 +569,7 @@ def _issue_trusted_session_response(
     trusted_until = now + timedelta(days=TRUSTED_SESSION_DAYS)
     user_agent = (req_user_agent or request.headers.get("user-agent") or "")[:300] or None
 
+    user.last_login_at = now
     trusted_session = TrustedDeviceSession(
         user_id=user.id,
         device_token_hash=hash_device_token(raw_device_token),
@@ -745,41 +772,125 @@ async def auth_me_endpoint(
     return {"user": user_data}
 
 
-@app.put("/api/auth/smtp-settings")
-async def update_smtp_settings_endpoint(
-    req: SmtpSettingsRequest,
-    current_user: User = Depends(get_current_user),
+@app.get("/api/auth/google/login")
+async def google_login_endpoint():
+    """Returns the signed Google OAuth 2.0 consent URL requesting gmail.send permission."""
+    state_jwt = create_access_token(
+        {"purpose": "google_oauth", "nonce": secrets.token_urlsafe(16)},
+        expires_delta=timedelta(minutes=10),
+    )
+    return {"authUrl": get_google_auth_url(state_jwt)}
+
+
+@app.get("/api/auth/google/callback")
+async def google_callback_endpoint(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    """Saves encrypted per-user Gmail address and 16-digit App Password for Smart Apply."""
-    clean_smtp_email = (req.smtpEmail or "").strip()
-    raw_app_pw = (req.smtpAppPassword or "").replace(" ", "").strip()
+    """Handles Google OAuth 2.0 callback, stores encrypted refresh token, issues JWT, and redirects."""
+    frontend_url = (os.getenv("FRONTEND_URL") or "http://localhost:5173").strip().rstrip("/")
 
-    if not clean_smtp_email and not raw_app_pw:
-        current_user.smtp_email = None
-        current_user.encrypted_smtp_password = None
+    if error or not code or not state:
+        err_msg = error or "missing_oauth_code"
+        return RedirectResponse(
+            url=f"{frontend_url}/login?google_error={quote(str(err_msg))}",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    try:
+        state_payload = decode_access_token(state)
+        if state_payload.get("purpose") != "google_oauth":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OAuth state.")
+    except HTTPException:
+        return RedirectResponse(
+            url=f"{frontend_url}/login?google_error=invalid_oauth_state",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    try:
+        tokens = await asyncio.to_thread(exchange_code_for_tokens, code)
+        userinfo = await asyncio.to_thread(fetch_google_userinfo, tokens["access_token"])
+    except Exception as exc:
+        return RedirectResponse(
+            url=f"{frontend_url}/login?google_error={quote(str(exc))}",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    google_id = str(userinfo.get("sub") or "").strip()
+    clean_email = str(userinfo.get("email") or "").strip().lower()
+    full_name = str(userinfo.get("name") or "").strip() or clean_email.split("@")[0] or "Candidate"
+
+    if not google_id or not clean_email:
+        return RedirectResponse(
+            url=f"{frontend_url}/login?google_error=missing_google_identity",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    user = db.query(User).filter(User.google_id == google_id).first()
+    if user is None:
+        user = _find_user_by_email(db, clean_email)
+
+    now = utc_now()
+    if user is None:
+        user = User(
+            full_name=full_name,
+            email=clean_email,
+            hashed_password=hash_secret(secrets.token_urlsafe(32)),
+            role="admin" if clean_email in _get_admin_emails() else "user",
+            is_active=True,
+            is_verified=True,
+            google_id=google_id,
+            google_gmail_enabled=False,
+            last_login_at=now,
+        )
+        db.add(user)
     else:
-        if not clean_smtp_email or "@" not in clean_smtp_email:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please enter a valid Gmail or SMTP sender email address.",
+        if not user.is_active:
+            return RedirectResponse(
+                url=f"{frontend_url}/login?google_error=account_deactivated",
+                status_code=status.HTTP_302_FOUND,
             )
-        current_user.smtp_email = clean_smtp_email
-        if raw_app_pw:
-            current_user.encrypted_smtp_password = encrypt_secret(raw_app_pw)
-        elif not current_user.encrypted_smtp_password:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please provide your 16-digit Gmail App Password.",
-            )
+        user.google_id = google_id
+        user.is_verified = True
+        if not user.full_name and full_name:
+            user.full_name = full_name
+        user.last_login_at = now
 
+    refresh_token = (tokens.get("refresh_token") or "").strip()
+    if refresh_token:
+        user.encrypted_google_refresh_token = encrypt_secret(refresh_token)
+        user.google_gmail_enabled = True
+    elif user.encrypted_google_refresh_token:
+        user.google_gmail_enabled = True
+
+    db.flush()
+    sync_admin_roles(db)
+
+    raw_device_token = generate_device_token()
+    trusted_until = now + timedelta(days=TRUSTED_SESSION_DAYS)
+    user_agent = (request.headers.get("user-agent") or "")[:300] or None
+
+    db.add(
+        TrustedDeviceSession(
+            user_id=user.id,
+            device_token_hash=hash_device_token(raw_device_token),
+            user_agent=user_agent,
+            trusted_until=trusted_until,
+        )
+    )
     db.commit()
-    db.refresh(current_user)
-    return {
-        "status": "saved",
-        "message": "Personal sender email settings encrypted and saved.",
-        "user": serialize_user(current_user),
-    }
+    db.refresh(user)
+
+    access_token = create_access_token(
+        {"sub": str(user.id), "email": user.email, "role": user.role}
+    )
+    redirect_target = (
+        f"{frontend_url}/login?google_token={quote(access_token)}&device_token={quote(raw_device_token)}"
+    )
+    return RedirectResponse(url=redirect_target, status_code=status.HTTP_302_FOUND)
 
 
 # ============================================================================
@@ -794,7 +905,8 @@ def _serialize_admin_user(user: User, cv_count: int = 0, app_count: int = 0) -> 
         "role": user.role,
         "isVerified": bool(user.is_verified),
         "isActive": bool(user.is_active),
-        "hasSmtpConfigured": bool(user.smtp_email and user.encrypted_smtp_password),
+        "googleGmailEnabled": bool(user.google_gmail_enabled and user.encrypted_google_refresh_token),
+        "hasGoogleAuth": bool(user.google_id),
         "cvCount": cv_count,
         "applicationCount": app_count,
         "createdAt": ensure_utc(user.created_at).isoformat() if user.created_at else None,
@@ -1294,25 +1406,72 @@ async def smart_apply_send_endpoint(
 ):
     """
     HITL Smart Application Dispatch: attaches uploaded or fpdf2-generated CV PDF
-    and sends via per-user encrypted Gmail credentials (when configured) or environment SMTP,
-    persisting the application record to Neon PostgreSQL for authenticated users.
+    and sends directly via the user's Google Gmail API (when Google OAuth gmail.send is enabled)
+    or via platform SMTP relay with Reply-To routing to the user's verified email.
     """
     try:
+        to_email = (req.toEmail or "").strip()
+        res: Optional[ExecuteApplyResponse] = None
+
         if (
             current_user is not None
-            and not (req.senderEmail or "").strip()
-            and not (req.senderPassword or "").strip()
-            and current_user.smtp_email
-            and current_user.encrypted_smtp_password
+            and to_email
+            and current_user.google_gmail_enabled
+            and current_user.encrypted_google_refresh_token
         ):
-            decrypted_pass = decrypt_secret(current_user.encrypted_smtp_password)
-            if decrypted_pass:
-                req.senderEmail = current_user.smtp_email
-                req.senderPassword = decrypted_pass
-                if not (req.replyToEmail or "").strip():
-                    req.replyToEmail = current_user.smtp_email
+            refresh_token = decrypt_secret(current_user.encrypted_google_refresh_token)
+            if refresh_token:
+                pdf_bytes, filename = resolve_cv_pdf(req.cv, req.cvPdfBase64, req.cvFileName)
+                now_iso = utc_now().isoformat()
+                subject_line = (req.subject or f"Application for {req.jobTitle or 'Open Role'}").strip()
+                body_text = req.emailBody or req.coverLetter or "Please find my attached CV."
+                try:
+                    await asyncio.to_thread(
+                        send_via_gmail_api,
+                        refresh_token=refresh_token,
+                        sender_name=(current_user.full_name or current_user.email).strip(),
+                        sender_email=current_user.email,
+                        to_email=to_email,
+                        subject=subject_line,
+                        body_text=body_text,
+                        attachment_bytes=pdf_bytes,
+                        attachment_filename=filename,
+                    )
+                    res = ExecuteApplyResponse(
+                        status="sent",
+                        sentFrom=current_user.email,
+                        sentTo=to_email,
+                        attachedFileName=filename,
+                        sentAt=now_iso,
+                        message=(
+                            f"Email sent directly from your Gmail ({current_user.email}) via Gmail API "
+                            f"with {filename} attached."
+                        ),
+                        generatedPdfBase64="",
+                    )
+                except Exception as gmail_exc:
+                    res = ExecuteApplyResponse(
+                        status="fallback_ready",
+                        sentFrom=current_user.email,
+                        sentTo=to_email,
+                        attachedFileName=filename,
+                        sentAt=now_iso,
+                        message=(
+                            f"Direct Gmail API dispatch failed ({gmail_exc}). Your CV PDF ({filename}) is ready "
+                            f"for download and Gmail compose fallback."
+                        ),
+                        generatedPdfBase64=base64.b64encode(pdf_bytes).decode("ascii"),
+                    )
 
-        res = await send_application_email(req)
+        if res is None:
+            sender_display_name: Optional[str] = None
+            req.senderEmail = ""
+            req.senderPassword = ""
+            if current_user is not None:
+                display_name = (current_user.full_name or "").strip()
+                sender_display_name = f"{display_name} via NextJob AI" if display_name else "NextJob AI"
+                req.replyToEmail = current_user.email
+            res = await send_application_email(req, sender_display_name=sender_display_name)
 
         if current_user is not None and (req.toEmail or "").strip():
             job_title = (req.jobTitle or "Target Role").strip()

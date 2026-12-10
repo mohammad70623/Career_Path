@@ -26,7 +26,6 @@ import { CareerPathsPage } from './pages/CareerPathsPage';
 import { LiveJobsPage } from './pages/LiveJobsPage';
 import { SkillGapPage } from './pages/SkillGapPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 
 /**
@@ -350,7 +349,6 @@ export function App() {
               <Route path="/applications" element={<ApplicationsPage />} />
               <Route path="/interview" element={<InterviewView />} />
               <Route path="/radar-progress" element={<RadarProgressView />} />
-              <Route path="/settings" element={<SettingsPage />} />
             </Route>
 
             {/* Fallback to Dashboard (redirects to /login if unauthenticated) */}

@@ -87,9 +87,6 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
   const [apiErrorBanner, setApiErrorBanner] = useState('');
 
   // Editable HITL draft states
-  const [senderEmail, setSenderEmail] = useState('');
-  const [senderPassword, setSenderPassword] = useState('');
-  const [showCustomSender, setShowCustomSender] = useState(false);
   const [toEmail, setToEmail] = useState('');
   const [subject, setSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
@@ -237,9 +234,7 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
         cvPdfBase64,
         cvFileName: activePdfLabel,
         job,
-        senderEmail: senderEmail.trim(),
-        senderPassword: senderPassword.trim(),
-        replyToEmail: senderEmail.trim() || cvData?.email || ''
+        replyToEmail: user?.email || cvData?.email || ''
       });
 
       setDispatchResult(res);
@@ -624,51 +619,23 @@ export const SmartApplyModal = ({ job, isOpen, onClose }) => {
               {/* TAB 1: TAILORED EMAIL DRAFT */}
               {applicationMode === 'email' && (
                 <div className="bg-white border border-gray-200 rounded-2xl p-5 space-y-4 shadow-2xs">
-                  {/* From Badge + Optional Multi-User Override */}
+                  {/* Sender Dispatch Status Badge */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-bold text-gray-500 uppercase tracking-wider text-[11px]">From:</span>
-                      <span className="px-2.5 py-0.5 rounded-md bg-gray-100 text-gray-800 font-semibold border border-gray-200">
-                        {senderEmail || (user?.smtpConfigured ? `${user.smtpEmail} (Personal SMTP)` : 'Configured Gmail SMTP')}
-                      </span>
+                    <div className="flex items-center gap-2 text-xs flex-wrap">
+                      <span className="font-bold text-gray-500 uppercase tracking-wider text-[11px]">Dispatch:</span>
+                      {user?.googleGmailEnabled ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 font-semibold border border-emerald-200">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>Direct Gmail API &bull; Sending from {user.email}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 text-gray-800 font-semibold border border-gray-200">
+                          <Mail className="w-3.5 h-3.5 text-gray-600 shrink-0" />
+                          <span>NextJob Relay &bull; Replies route to {user?.email || cvData?.email || 'your email'}</span>
+                        </span>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomSender(!showCustomSender)}
-                      className="text-[11px] font-semibold text-gray-600 hover:text-gray-900 underline self-start sm:self-auto"
-                    >
-                      {showCustomSender ? 'Hide Custom Sender' : 'Use Different Sender Account'}
-                    </button>
                   </div>
-
-                  {showCustomSender && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-gray-50 border border-gray-200">
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-gray-600 block">
-                          Sender Gmail / SMTP Email
-                        </label>
-                        <input
-                          type="email"
-                          value={senderEmail}
-                          onChange={(e) => setSenderEmail(e.target.value)}
-                          placeholder="your.email@gmail.com"
-                          className="w-full text-xs px-3 py-1.5 rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-gray-600 block">
-                          SMTP App Password
-                        </label>
-                        <input
-                          type="password"
-                          value={senderPassword}
-                          onChange={(e) => setSenderPassword(e.target.value)}
-                          placeholder="Optional per-user App Password"
-                          className="w-full text-xs px-3 py-1.5 rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
-                        />
-                      </div>
-                    </div>
-                  )}
 
                   {/* To & Subject */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

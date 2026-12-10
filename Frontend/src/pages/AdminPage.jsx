@@ -362,7 +362,7 @@ export const AdminPage = () => {
                 <th>Role</th>
                 <th>Verification</th>
                 <th>Status</th>
-                <th>SMTP</th>
+                <th>Dispatch</th>
                 <th className="text-center">CVs</th>
                 <th className="text-center">Apps</th>
                 <th>Joined</th>
@@ -450,13 +450,13 @@ export const AdminPage = () => {
                       </td>
 
                       <td>
-                        {u.hasSmtpConfigured ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-primary">
-                            <MailCheck className="w-3.5 h-3.5 text-accent" />
-                            Custom
+                        {u.googleGmailEnabled ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <MailCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            Gmail API
                           </span>
                         ) : (
-                          <span className="text-[11px] text-base-content/45">Default</span>
+                          <span className="text-[11px] text-base-content/50">NextJob Relay</span>
                         )}
                       </td>
 

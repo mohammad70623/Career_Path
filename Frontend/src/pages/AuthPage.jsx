@@ -19,6 +19,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import {
   checkAuthEmail,
+  getGoogleAuthUrl,
   loginUser,
   registerUser,
   resendOtpCode,
@@ -51,6 +52,7 @@ export const AuthPage = () => {
     isAuthenticated,
     deviceToken,
     completeAuthSession,
+    refreshUser,
     requestPasswordReset,
     resetPassword
   } = useAuth();
@@ -81,12 +83,69 @@ export const AuthPage = () => {
 
   // UI states
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const otpRefs = useRef([]);
   const newPasswordRef = useRef(null);
 
   const redirectTarget = location.state?.from?.pathname || '/';
+
+  // Handle Google OAuth 2.0 callback query params (?google_token=...&device_token=...)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const googleToken = params.get('google_token');
+    const googleDeviceToken = params.get('device_token') || '';
+    const googleError = params.get('google_error');
+
+    if (googleError) {
+      const readableError =
+        googleError === 'account_deactivated'
+          ? 'This account has been deactivated.'
+          : `Google sign-in could not be completed (${googleError}).`;
+      setErrorMsg(readableError);
+      navigate('/login', { replace: true });
+      return;
+    }
+
+    if (!googleToken) return;
+
+    let active = true;
+    setIsGoogleLoading(true);
+    completeAuthSession({
+      access_token: googleToken,
+      device_token: googleDeviceToken
+    });
+
+    refreshUser()
+      .then((loadedUser) => {
+        if (!active) return;
+        if (loadedUser) {
+          toast.success(
+            loadedUser.role === 'admin'
+              ? `Welcome back, ${loadedUser.fullName || 'Administrator'}!`
+              : `Signed in with Google as ${loadedUser.fullName || loadedUser.email}`
+          );
+          navigate('/', { replace: true });
+        } else {
+          setErrorMsg('Google session could not be verified. Please sign in again.');
+          navigate('/login', { replace: true });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setErrorMsg('Failed to complete Google sign-in.');
+          navigate('/login', { replace: true });
+        }
+      })
+      .finally(() => {
+        if (active) setIsGoogleLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [location.search, completeAuthSession, refreshUser, navigate]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -157,6 +216,22 @@ export const AuthPage = () => {
     setPassword('');
     setDiscoveryStatus(null);
     setAuthMode(targetMode);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('');
+    setIsGoogleLoading(true);
+    try {
+      const res = await getGoogleAuthUrl();
+      if (!res?.authUrl) {
+        throw new Error('Google OAuth URL was not returned by the server.');
+      }
+      window.location.href = res.authUrl;
+    } catch (err) {
+      const detail = err?.response?.data?.detail || err.message || 'Unable to start Google sign-in.';
+      setErrorMsg(typeof detail === 'string' ? detail : 'Google sign-in unavailable.');
+      setIsGoogleLoading(false);
+    }
   };
 
   // Stage 1: Smart Email Discovery
@@ -563,19 +638,58 @@ export const AuthPage = () => {
             </div>
           )}
 
-          {/* STAGE 1: EMAIL DISCOVERY + DIRECT MODE SWITCHERS */}
+          {/* STAGE 1: GOOGLE OAUTH + EMAIL DISCOVERY + DIRECT MODE SWITCHERS */}
           {stage === 'email' && (
             <div className="space-y-5">
-              <form onSubmit={handleEmailDiscovery} className="space-y-5">
-                <div className="space-y-1">
-                  <h1 className="text-xl font-bold text-primary tracking-tight">
-                    Sign in or create your account
-                  </h1>
-                  <p className="text-sm text-base-content/65">
-                    Enter your email address and we&rsquo;ll route you to sign in or set up your workspace.
-                  </p>
-                </div>
+              <div className="space-y-1">
+                <h1 className="text-xl font-bold text-primary tracking-tight">
+                  Sign in or create your account
+                </h1>
+                <p className="text-sm text-base-content/65">
+                  Connect Google for one-click Direct Gmail Apply, or continue with email verification.
+                </p>
+              </div>
 
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={isGoogleLoading || isSubmitting}
+                className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-base-100 hover:bg-base-200/70 border border-base-300 text-sm font-semibold text-primary shadow-2xs transition-all cursor-pointer disabled:opacity-60"
+              >
+                {isGoogleLoading ? (
+                  <span className="loading loading-spinner loading-sm" />
+                ) : (
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                )}
+                <span>Continue with Google (Direct Gmail Apply)</span>
+              </button>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-base-300" />
+                <span className="mx-3 text-[11px] font-semibold uppercase tracking-wider text-base-content/45">
+                  OR CONTINUE WITH EMAIL
+                </span>
+                <div className="flex-grow border-t border-base-300" />
+              </div>
+
+              <form onSubmit={handleEmailDiscovery} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold uppercase tracking-wider text-base-content/70 block">
                     Email Address
@@ -596,7 +710,7 @@ export const AuthPage = () => {
 
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isGoogleLoading}
                   className="btn btn-primary w-full rounded-xl font-semibold gap-2"
                 >
                   {isSubmitting ? (
