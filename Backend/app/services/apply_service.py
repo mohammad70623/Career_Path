@@ -403,22 +403,22 @@ def resolve_cv_pdf(
         except Exception as exc:
             print(f"[SmartApply] Failed to decode uploaded cvPdfBase64, generating via fpdf2: {exc}")
 
-    # Generate structured clean PDF resume using fpdf2
+    # Generate structured clean A4 PDF resume using fpdf2 (compact margins, zero trailing blank page)
     pdf = FPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=14)
+    pdf.set_margins(14, 12, 14)
+    pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
-    pdf.set_margins(15, 14, 15)
 
     # Header: Full Name & Target Role
-    pdf.set_font("Helvetica", "B", 18)
+    pdf.set_font("Helvetica", "B", 16)
     pdf.set_text_color(17, 24, 39)
-    pdf.cell(0, 8, _pdf_safe_text(full_name), ln=True)
+    pdf.cell(0, 7, _pdf_safe_text(full_name), new_x="LMARGIN", new_y="NEXT")
 
     target_role = clean.get("targetRole") or ""
     if target_role:
-        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_font("Helvetica", "B", 10.5)
         pdf.set_text_color(55, 65, 81)
-        pdf.cell(0, 6, _pdf_safe_text(target_role), ln=True)
+        pdf.cell(0, 5.5, _pdf_safe_text(target_role), new_x="LMARGIN", new_y="NEXT")
 
     contact_parts = [
         p
@@ -434,30 +434,35 @@ def resolve_cv_pdf(
     if contact_parts:
         pdf.set_font("Helvetica", "", 9)
         pdf.set_text_color(75, 85, 99)
-        pdf.multi_cell(0, 4.5, _pdf_safe_text(" | ".join(contact_parts)))
+        pdf.multi_cell(0, 4.2, _pdf_safe_text(" | ".join(contact_parts)))
 
-    pdf.ln(3)
+    pdf.ln(2.5)
     pdf.set_draw_color(209, 213, 219)
-    pdf.line(15, pdf.get_y(), 195, pdf.get_y())
-    pdf.ln(4)
+    pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+    pdf.ln(3)
 
-    def _add_section(title: str, content: str) -> None:
-        if not content or not content.strip():
-            return
-        pdf.set_font("Helvetica", "B", 10.5)
+    sections = [
+        ("Professional Summary", clean.get("summary", "")),
+        ("Core Skills & Technologies", clean.get("skills", "")),
+        ("Work Experience", clean.get("experience", "")),
+        ("Key Projects", clean.get("projects", "")),
+        ("Education", clean.get("education", "")),
+        ("Certifications", clean.get("certifications", "")),
+    ]
+    non_empty_sections = [(title, content.strip()) for title, content in sections if content and content.strip()]
+
+    for idx, (title, content_text) in enumerate(non_empty_sections):
+        if idx > 0:
+            if pdf.get_y() > 266:
+                pdf.add_page()
+            else:
+                pdf.ln(2.8)
+        pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(17, 24, 39)
-        pdf.cell(0, 6, _pdf_safe_text(title.upper()), ln=True)
+        pdf.cell(0, 5.5, _pdf_safe_text(title.upper()), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 9.5)
         pdf.set_text_color(31, 41, 55)
-        pdf.multi_cell(0, 4.8, _pdf_safe_text(content.strip()))
-        pdf.ln(3)
-
-    _add_section("Professional Summary", clean.get("summary", ""))
-    _add_section("Core Skills & Technologies", clean.get("skills", ""))
-    _add_section("Work Experience", clean.get("experience", ""))
-    _add_section("Key Projects", clean.get("projects", ""))
-    _add_section("Education", clean.get("education", ""))
-    _add_section("Certifications", clean.get("certifications", ""))
+        pdf.multi_cell(0, 4.4, _pdf_safe_text(content_text))
 
     pdf_bytes = bytes(pdf.output())
     fname = _safe_filename(full_name, "Resume.pdf")

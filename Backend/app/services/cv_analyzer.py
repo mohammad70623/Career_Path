@@ -220,18 +220,34 @@ def build_deterministic_fallback(req: CVAnalyzeRequest, val: Dict[str, Any]) -> 
     matched = [s for s in sec_info["critical_skills"] if s.lower() in cv_text]
     missing = [s for s in sec_info["critical_skills"] if s.lower() not in cv_text]
 
-    if not matched:
-        matched = val["extracted_skills"][:4] or ["Core Competency", "System Delivery"]
+    if not matched and cv_text.strip():
+        matched = val["extracted_skills"][:4]
 
     # 8 Criteria strictly summing to overallQualityScore (out of 100)
-    c1 = 14 if val["summary_char_count"] > 60 else (12 if val["summary_char_count"] > 20 else 8) # Content Quality (15)
-    c2 = 14 if len(matched) >= 4 else (12 if len(matched) >= 2 else 9)                          # Skills & Competencies (15)
-    c3 = 19 if val["experience_metric_matches"] >= 3 else (15 if len(clean["experience"]) > 80 else 11) # Experience (20)
-    c4 = 10 if val["education_count"] >= 2 else (8 if val["education_count"] == 1 else 6)        # Education (10)
-    c5 = 9 if val["project_metric_matches"] >= 1 else (7 if len(clean["projects"]) > 40 else 5)   # Projects (10)
-    c6 = 9 if len(matched) >= 3 else 7                                                           # Keyword Optimization (10)
-    c7 = 10 if (val["has_email"] and val["has_phone"]) else 8                                    # ATS Compatibility (10)
-    c8 = 9 if (val["has_linkedin"] or val["has_github"] or val["has_portfolio"]) else 7         # Presentation (10)
+    if val["summary_char_count"] == 0:
+        c1 = 3
+    elif val["summary_char_count"] > 80:
+        c1 = 13
+    elif val["summary_char_count"] > 20:
+        c1 = 9
+    else:
+        c1 = 5
+    c2 = 2 if val["skills_count"] == 0 else (14 if len(matched) >= 4 else (11 if len(matched) >= 2 else 7))
+    exp_len = len(clean["experience"].strip())
+    if exp_len < 20:
+        c3 = 3
+    elif val["experience_metric_matches"] >= 3:
+        c3 = 18
+    elif exp_len > 80:
+        c3 = 14
+    else:
+        c3 = 9
+    c4 = 10 if val["education_count"] >= 2 else (8 if val["education_count"] == 1 else 3)
+    proj_len = len(clean["projects"].strip())
+    c5 = 9 if val["project_metric_matches"] >= 1 else (7 if proj_len > 40 else (4 if proj_len > 0 else 2))
+    c6 = 9 if len(matched) >= 3 else (6 if len(matched) >= 1 else 2)
+    c7 = 10 if (val["has_email"] and val["has_phone"]) else (7 if val["has_email"] else 3)
+    c8 = 9 if (val["has_linkedin"] or val["has_github"] or val["has_portfolio"]) else (6 if val["has_email"] else 3)
 
     total_score = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 

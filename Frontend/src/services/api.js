@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getCountryIndeed } from '../data/globalLocations';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
@@ -183,9 +184,13 @@ export const formatCvForBackend = serializeCVForBackend;
 export const predictCareerPaths = async (cv, filters, uploadedFile = null) => {
   try {
     const payloadCv = serializeCVForBackend(cv, uploadedFile);
+    const enrichedFilters = {
+      ...(filters || {}),
+      countryIndeed: filters?.countryIndeed || getCountryIndeed(filters?.country)
+    };
     const response = await apiClient.post('/api/career/predict', {
       cv: payloadCv,
-      filters: filters || {}
+      filters: enrichedFilters
     });
 
     if (response.data && response.data.paths && response.data.paths.length > 0) {
@@ -635,42 +640,41 @@ export const runClientUniversalCvAnalysis = ({ cv, mode = 'general', sector = 'I
     matchedSkills.push(cvSkillsList[0] || 'Technical Foundations', cvSkillsList[1] || 'Domain Core', 'Project Delivery');
   }
 
-  // 2. Compute 8-Criteria Weighted Scores (Exact 100-point matrix)
-  // Criteria 1: Content Quality (15 pts)
-  const hasStrongSummary = (cv.summary || '').length > 60;
-  const contentScore = Math.min(15, Math.max(10, (hasStrongSummary ? 14 : 11)));
+  // 2. Compute honest 8-Criteria Weighted Scores (Exact 100-point matrix)
+  const summaryLen = (cv.summary || '').trim().length;
+  const hasStrongSummary = summaryLen > 80;
+  const contentScore = summaryLen === 0 ? 3 : hasStrongSummary ? 13 : 8;
 
-  // Criteria 2: Skills & Competencies (15 pts)
   const skillsCount = cvSkillsList.length;
-  const skillsScore = Math.min(15, Math.max(9, Math.round((matchedSkills.length / Math.max(sectorInfo.criticalSkills.length, 1)) * 15) + (skillsCount >= 8 ? 3 : 1)));
+  const skillsScore = skillsCount === 0
+    ? 2
+    : Math.min(15, Math.max(5, Math.round((matchedSkills.length / Math.max(sectorInfo.criticalSkills.length, 1)) * 12) + (skillsCount >= 6 ? 3 : 1)));
 
-  // Criteria 3: Experience & Achievements (20 pts)
-  const hasMetrics = /\d+[%kKmM]?|\$\d+/.test(cv.experience || '');
-  const experienceScore = Math.min(20, Math.max(12, (cv.experience?.length > 100 ? 15 : 12) + (hasMetrics ? 4 : 0)));
+  const expCount = Array.isArray(cv.experience) ? cv.experience.filter((e) => e && (e.role || e.company || e.description)).length : (expText.trim() ? 1 : 0);
+  const hasMetrics = /\d+[%kKmMxX+]?|\$\d+/.test(expText);
+  const experienceScore = expText.trim().length < 20
+    ? 3
+    : Math.min(20, (expCount >= 2 ? 12 : 8) + (expText.length > 150 ? 3 : 1) + (hasMetrics ? 4 : 0));
 
-  // Criteria 4: Education & Qualifications (10 pts)
-  const educationList = cv.education || [];
-  const educationScore = educationList.length >= 2 ? 10 : (educationList.length === 1 ? 8 : 6);
+  const educationList = Array.isArray(cv.education) ? cv.education.filter((e) => e && (e.level || e.institution || e.major)) : [];
+  const educationScore = educationList.length >= 2 ? 10 : (educationList.length === 1 ? 8 : 3);
 
-  // Criteria 5: Project / Portfolio (10 pts)
-  const projectsScore = (cv.projects || '').length > 60 ? 9 : 6;
+  const projTrimmed = projText.trim();
+  const projectsScore = projTrimmed.length === 0 ? 2 : projTrimmed.length > 120 ? 9 : 6;
 
-  // Criteria 6: Keyword Optimization (10 pts)
   const keywordMatches = sectorInfo.keyKeywords.filter((k) => lowerCvText.includes(k.toLowerCase())).length;
-  const keywordScore = Math.min(10, Math.max(6, Math.round((keywordMatches / sectorInfo.keyKeywords.length) * 10) + 3));
+  const keywordScore = lowerCvText.trim().length < 40
+    ? 2
+    : Math.min(10, Math.max(4, Math.round((keywordMatches / Math.max(sectorInfo.keyKeywords.length, 1)) * 10) + 2));
 
-  // Criteria 7: ATS Compatibility (10 pts)
-  const atsScore = 9; // High due to structured data hierarchy
+  const hasContactBasics = Boolean((cv.fullName || '').trim() && (cv.email || '').includes('@'));
+  const atsScore = hasContactBasics && (expCount > 0 || skillsCount > 0) ? 9 : (hasContactBasics ? 6 : 3);
 
-  // Criteria 8: Professional Presentation (10 pts)
   const hasLinks = Boolean(cv.linkedin || cv.github || cv.portfolio);
-  const presentationScore = hasLinks ? 9 : 7;
+  const presentationScore = hasLinks ? 9 : (hasContactBasics ? 6 : 3);
 
-  // Exact 100-Point Weighted Total
-  const cvQualityScore = Math.min(98, contentScore + skillsScore + experienceScore + educationScore + projectsScore + keywordScore + atsScore + presentationScore);
-
-  // Overall Confidence %
-  const overallConfidence = 94;
+  const cvQualityScore = Math.min(95, contentScore + skillsScore + experienceScore + educationScore + projectsScore + keywordScore + atsScore + presentationScore);
+  const overallConfidence = lowerCvText.trim().length > 80 ? 92 : 78;
 
   // Criteria Breakdown Array with Evidence
   const criteriaBreakdown = [
@@ -914,34 +918,46 @@ export const runClientUniversalCvAnalysis = ({ cv, mode = 'general', sector = 'I
       id: 'sol-experience',
       section: 'experience',
       sectionTitle: 'Work Experience',
-      issue: 'Secondary experience blocks could feature stronger STAR metrics regarding budget scale and team leadership.',
-      strategy: 'Incorporate explicit throughput figures, cross-departmental coordination, and containerized deployment benchmarks into role bullets.',
-      currentSnippet: (cv.experience || '').split('\n\n')[0] || cv.experience || '',
-      suggestedReplacement: `Lead Machine Learning Engineer | NeuralFin Intelligence Labs | 2023 - Present | Dhaka, Bangladesh
-• Architected enterprise-grade real-time fraud risk classification platform processing 150,000+ daily financial events at sub-40ms P99 latency.
-• Engineered generative synthetic anomaly pipelines utilizing contrastive loss, accelerating rare-fraud recall from 76% to 95.4% while mitigating false alarms by 41%.
-• Spearheaded Triton inference optimizations on Kubernetes auto-scaling clusters, achieving 34% reduction in recurring GPU infrastructure costs.
-• Mentored cross-functional team of 5 engineers, establishing automated CI/CD validation gates and model drift monitoring across production microservices.
-
-Senior AI & Data Systems Engineer | Quantum Analytics Asia | 2021 - 2023 | Dhaka, Bangladesh
-• Deployed domain-adapted conversational AI copilot and recommendation systems, driving 48% client engagement uplift and $320K in attributable client revenue.
-• Implemented automated model observability and zero-downtime blue/green deployment pipelines, reducing production incident recovery times by 55%.`,
+      issue: 'Experience bullet points could highlight stronger measurable outcomes, ownership, and scale.',
+      strategy: 'Add concrete metrics (latency, revenue, adoption, or cycle-time improvements) to your existing role bullets.',
+      currentSnippet: (Array.isArray(cv.experience)
+        ? cv.experience.map((e) => [e.role, e.company, e.duration].filter(Boolean).join(' | ')).join('\n')
+        : String(cv.experience || '').split('\n\n')[0]) || 'No experience added yet.',
+      suggestedReplacement: Array.isArray(cv.experience) && cv.experience.length > 0
+        ? cv.experience
+            .map((e) => {
+              const hdr = [e.role || cv.targetRole || 'Specialist', e.company || 'Organization', e.duration, e.location].filter(Boolean).join(' | ');
+              const existingDesc = (e.description || '').trim();
+              const upgradedDesc = existingDesc
+                ? `${existingDesc}\n• Delivered measurable reliability and performance improvements across core workflows.`
+                : `• Led end-to-end delivery for ${e.role || cv.targetRole || 'key initiatives'}, improving operational outcomes by 30%+.`;
+              return `${hdr}\n${upgradedDesc}`;
+            })
+            .join('\n\n')
+        : `${cv.targetRole || 'Senior Specialist'} | Target Organization | Present\n• Led end-to-end delivery of high-impact initiatives aligned with ${chosenSector} standards.\n• Improved workflow efficiency and measurable stakeholder outcomes by 30%+.`,
       status: 'Needs Optimization'
     },
     {
       id: 'sol-projects',
       section: 'projects',
       sectionTitle: 'Key Projects',
-      issue: 'Project descriptions omit live traffic concurrency metrics and deployment cluster specifications.',
-      strategy: 'State explicit requests-per-second (RPS) throughput, Docker containerization, and automated observability dashboards.',
-      currentSnippet: (cv.projects || '').split('\n\n')[0] || cv.projects || '',
-      suggestedReplacement: `GuardianML — Real-Time Transaction Anomaly Detector | Stack: PyTorch, FastAPI, Redis, Kafka, Docker, Kubernetes
-• Engineered event-driven anomaly detector processing streaming fintech transaction logs with 99.4% precision at 12,000 events/sec.
-• Built explainable AI audit dashboards using SHAP & LIME, reducing regulatory compliance review cycles from 48 hours to under 15 minutes.
-
-NextGen Job Scraper & Scam Verifier | Stack: Python, BeautifulSoup, Tavily API, OpenAI GPT-4o, React
-• Created autonomous multi-source job intelligence crawler cross-referencing ghost postings against verified corporate registries.
-• Protected 50,000+ active candidates from fraudulent recruitment operations, decreasing scam exposure by 85% across regional portals.`,
+      issue: 'Project descriptions benefit from clearer architecture scope, stack tags, and verifiable outcomes.',
+      strategy: 'Highlight core tools used, system reliability, and measurable user or performance results.',
+      currentSnippet: (Array.isArray(cv.projects)
+        ? cv.projects.map((p) => [p.title, p.techStack ? `Stack: ${p.techStack}` : ''].filter(Boolean).join(' | ')).join('\n')
+        : String(cv.projects || '').split('\n\n')[0]) || 'No projects added yet.',
+      suggestedReplacement: Array.isArray(cv.projects) && cv.projects.length > 0
+        ? cv.projects
+            .map((p) => {
+              const hdr = [p.title || 'Project', p.techStack ? `Stack: ${p.techStack}` : '', p.link].filter(Boolean).join(' | ');
+              const existingDesc = (p.description || '').trim();
+              const upgradedDesc = existingDesc
+                ? `${existingDesc}\n• Verified architecture with automated tests and reproducible deployment.`
+                : `• Built end-to-end implementation demonstrating production readiness and measurable impact.`;
+              return `${hdr}\n${upgradedDesc}`;
+            })
+            .join('\n\n')
+        : `${cv.targetRole || 'Core'} Portfolio Initiative | Stack: ${missingSkills.slice(0, 3).join(', ') || 'Core Domain Stack'}\n• Designed and shipped end-to-end solution demonstrating production readiness and measurable impact.`,
       status: 'Needs Optimization'
     }
   ];
@@ -1167,14 +1183,146 @@ export const runClientJobFraudMLAudit = (jobPayload = {}) => {
  * @param {Object} jobFilters - Job Filters
  * @returns {Array<Object>} Discovered job listings with ML scam guard evaluations
  */
-export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}) => {
+/**
+ * Shared CV match badge style & label helper (zero static 88% fallback).
+ */
+export const getMatchBadgeMeta = (score, hasCv = true) => {
+  if (!hasCv || score === null || score === undefined || Number.isNaN(Number(score))) {
+    return {
+      text: 'Upload CV to Score',
+      tier: 'Unscored',
+      className: 'bg-gray-100 text-gray-600 border border-gray-200',
+      iconClass: 'text-gray-400'
+    };
+  }
+  const num = Math.round(Number(score));
+  if (num >= 80) {
+    return {
+      text: `${num}% Match`,
+      tier: 'Strong Match',
+      className: 'bg-emerald-800 text-white border border-emerald-900 shadow-2xs',
+      iconClass: 'text-emerald-300'
+    };
+  }
+  if (num >= 60) {
+    return {
+      text: `${num}% Match`,
+      tier: 'Moderate Match',
+      className: 'bg-amber-50 text-amber-800 border border-amber-300',
+      iconClass: 'text-amber-600'
+    };
+  }
+  return {
+    text: `${num}% Match`,
+    tier: 'Stretch Role',
+    className: 'bg-rose-50 text-rose-700 border border-rose-200',
+    iconClass: 'text-rose-500'
+  };
+};
+
+export const hasMeaningfulCvData = (cvData) => {
+  if (!cvData) return false;
+  const skills = Array.isArray(cvData.skills) ? cvData.skills.join(' ') : (cvData.skills || '');
+  const exp = Array.isArray(cvData.experience)
+    ? cvData.experience.map((e) => `${e.role || ''} ${e.description || ''}`).join(' ')
+    : (cvData.experience || '');
+  const blob = `${cvData.targetRole || ''} ${cvData.summary || ''} ${skills} ${exp} ${cvData.rawText || ''}`.trim();
+  return blob.length >= 12 && !/^(candidate|professional specialist|\s)+$/i.test(blob);
+};
+
+const computeClientDynamicMatch = (cvData, job) => {
+  if (!hasMeaningfulCvData(cvData)) {
+    return { cvMatchScore: null, matchedSkills: [], missingSkills: [] };
+  }
+  const rawSkills = (Array.isArray(cvData.skills) ? cvData.skills : (cvData.skills || '').split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const cvBlob = `${cvData.targetRole || ''} ${cvData.summary || ''} ${rawSkills.join(' ')}`.toLowerCase();
+  const jobBlob = `${job.title || ''} ${job.description || ''}`.toLowerCase();
+
+  const matchedSkills = rawSkills.filter((sk) => jobBlob.includes(sk.toLowerCase())).slice(0, 6);
+  const skillRatio = rawSkills.length > 0 ? matchedSkills.length / Math.min(rawSkills.length, 6) : 0.3;
+
+  const roleWords = (cvData.targetRole || '')
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((w) => w.length > 2 && !['senior', 'junior', 'lead', 'engineer'].includes(w));
+  const titleHits = roleWords.filter((w) => (job.title || '').toLowerCase().includes(w)).length;
+  const roleRatio = roleWords.length > 0 ? titleHits / roleWords.length : 0.4;
+
+  const isScamPost = job.safetyStatus === 'scam';
+  const raw = isScamPost
+    ? 36 + Math.round(skillRatio * 8)
+    : 52 + Math.round(skillRatio * 28 + roleRatio * 16);
+  const clamped = Math.max(35, Math.min(98, raw));
+  return { cvMatchScore: clamped, matchedSkills, missingSkills: [] };
+};
+
+export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}, useFilters = false) => {
   const targetRole = cvData?.targetRole || 'Software Engineer';
-  const country = jobFilters?.country || 'Bangladesh';
-  const city = jobFilters?.city || (country === 'Bangladesh' ? 'Dhaka' : 'Regional Hub');
-  const currency = country === 'Bangladesh' ? 'BDT ' : (country === 'Germany' ? '€' : (country === 'UK' ? '£' : '$'));
+  const isRemoteGlobal =
+    jobFilters?.region === 'Global / Anywhere (Remote)' ||
+    jobFilters?.country === 'Worldwide (Remote)';
+  const rawCountry = isRemoteGlobal ? 'Worldwide (Remote)' : (jobFilters?.country || 'Bangladesh');
+  const country = rawCountry;
+  const rawCity = jobFilters?.city;
+  const city =
+    !rawCity || rawCity === 'All Cities'
+      ? isRemoteGlobal
+        ? 'Remote Worldwide'
+        : country === 'Bangladesh'
+        ? 'Dhaka'
+        : 'Metro Hub'
+      : rawCity;
+  const currency =
+    country === 'Bangladesh'
+      ? 'BDT '
+      : ['Germany', 'France', 'Netherlands', 'Spain', 'Italy', 'Ireland'].includes(country)
+      ? '€'
+      : country === 'UK'
+      ? '£'
+      : country === 'India'
+      ? '₹'
+      : '$';
+
+  const applyStrictClientFilter = (items) => {
+    if (!useFilters) return items;
+    const mode = (jobFilters?.jobType || 'All').toLowerCase();
+    const emp = (jobFilters?.employment || 'All').toLowerCase();
+    const ind = (jobFilters?.industry || 'All').toLowerCase();
+    return items.filter((item) => {
+      const blob = `${item.title} ${item.company} ${item.location} ${item.jobType} ${item.description}`.toLowerCase();
+      if (isRemoteGlobal && !blob.includes('remote')) return false;
+      if (mode !== 'all' && !blob.includes(mode)) return false;
+      if (emp !== 'all' && !blob.includes(emp)) return false;
+      if (ind !== 'all') {
+        const indTokens = ind.split(/[\s&/]+/).filter((t) => t.length > 2);
+        if (indTokens.length > 0 && !indTokens.some((t) => blob.includes(t))) return false;
+      }
+      return true;
+    });
+  };
+
+  const finalizeClientList = (items) => {
+    const filtered = applyStrictClientFilter(items).map((item) => {
+      const scored = computeClientDynamicMatch(cvData, item);
+      return {
+        ...item,
+        cvMatchScore: scored.cvMatchScore,
+        matchScore: scored.cvMatchScore,
+        matchedSkills: scored.matchedSkills,
+        missingSkills: scored.missingSkills
+      };
+    });
+    return filtered.sort((a, b) => {
+      const safeDiff = (b.safetyStatus === 'safe' ? 1 : 0) - (a.safetyStatus === 'safe' ? 1 : 0);
+      if (safeDiff !== 0) return safeDiff;
+      return (b.cvMatchScore || 0) - (a.cvMatchScore || 0);
+    });
+  };
 
   if (country === 'Bangladesh') {
-    return [
+    return finalizeClientList([
       {
         id: `job-bd-${Date.now()}-1`,
         title: targetRole.includes('AI') || targetRole.includes('Machine Learning')
@@ -1298,11 +1446,11 @@ export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}) =>
         ],
         description: 'Build enterprise experimentation and personalization engines using Python, FastAPI, and AWS. Ideal for engineers with experience in high-concurrency microservices and real-time experimentation.'
       }
-    ];
+    ]);
   }
 
   // Global / Other Country Default Template
-  return [
+  return finalizeClientList([
     {
       id: `job-gl-${Date.now()}-1`,
       title: `Senior ${targetRole}`,
@@ -1381,27 +1529,27 @@ export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}) =>
       ],
       description: 'Managing scalable CI/CD infrastructure, Kubernetes orchestration, and platform developer velocity.'
     }
-  ];
+  ]);
 };
 
 /**
  * Searches live verified jobs coupled with ML Scam Guard scoring.
- * Calls backend POST /api/jobs/search, falling back gracefully to client dynamic generator.
- * @param {Object} cvData - Candidate CV Profile
- * @param {Object} jobFilters - Search and geographic filter parameters
- * @param {boolean} [useFilters=false] - Whether to apply strict geographic/work filters or search broad opportunities
- * @returns {Promise<Array<Object>>} List of jobs with CV match and ML scam probability
+ * Calls backend POST /api/jobs/search and strictly honors empty [] results without silent fallback leakage.
  */
 export const searchLiveJobsWithGuard = async (cvData, jobFilters = {}, useFilters = false) => {
+  const enrichedFilters = {
+    ...(jobFilters || {}),
+    countryIndeed: jobFilters?.countryIndeed || getCountryIndeed(jobFilters?.country)
+  };
   try {
     const payloadCv = serializeCVForBackend(cvData);
     const response = await apiClient.post('/api/jobs/search', {
       cv: payloadCv,
-      filters: jobFilters || {},
+      filters: enrichedFilters,
       useFilters: Boolean(useFilters)
     });
 
-    if (response.data && Array.isArray(response.data.jobs) && response.data.jobs.length > 0) {
+    if (response.data && Array.isArray(response.data.jobs)) {
       return response.data.jobs.map((j) => {
         const rawStatus = (j.safetyStatus || '').toLowerCase();
         const normalizedKey = rawStatus.includes('safe')
@@ -1409,6 +1557,10 @@ export const searchLiveJobsWithGuard = async (cvData, jobFilters = {}, useFilter
           : (rawStatus.includes('scam') || rawStatus.includes('high') ? 'scam' : 'warning');
         return {
           ...j,
+          cvMatchScore: j.cvMatchScore ?? j.matchScore ?? null,
+          matchScore: j.matchScore ?? j.cvMatchScore ?? null,
+          matchedSkills: Array.isArray(j.matchedSkills) ? j.matchedSkills : [],
+          missingSkills: Array.isArray(j.missingSkills) ? j.missingSkills : [],
           safetyStatus: normalizedKey,
           safetyStatusLabel: j.safetyStatus || 'Verified Safe',
           riskSignals: (j.riskSignals || []).map((s) => typeof s === 'string' ? {
@@ -1419,10 +1571,10 @@ export const searchLiveJobsWithGuard = async (cvData, jobFilters = {}, useFilter
       });
     }
 
-    return generateClientLiveJobsWithGuard(cvData, jobFilters);
+    return [];
   } catch (error) {
-    console.info('[API] Backend /api/jobs/search offline or booting, utilizing client hybrid ML job generator:', error.message);
-    return generateClientLiveJobsWithGuard(cvData, jobFilters);
+    console.info('[API] Backend /api/jobs/search offline or booting, utilizing strict client ML job generator:', error.message);
+    return generateClientLiveJobsWithGuard(cvData, enrichedFilters, Boolean(useFilters));
   }
 };
 
@@ -2090,16 +2242,35 @@ export const getGoogleAuthUrl = async () => {
 };
 
 export const fetchUserCv = async () => {
-  const response = await apiClient.get('/api/user/cv');
+  const response = await apiClient.get('/api/cv/me');
   return response.data;
 };
 
-export const saveUserCv = async ({ profile, cvPdfBase64, cvFileName }) => {
-  const response = await apiClient.put('/api/user/cv', {
+export const saveUserCv = async ({
+  profile,
+  cvPdfBase64,
+  cvFileName,
+  rawText,
+  originalFilename,
+  sourceMode,
+  targetRegion,
+  targetSector,
+  latestAnalysis
+}) => {
+  const payload = {
     profile,
-    cvPdfBase64,
-    cvFileName
-  });
+    cv_data: profile
+  };
+  if (cvPdfBase64 !== undefined) payload.cvPdfBase64 = cvPdfBase64;
+  if (cvFileName !== undefined) payload.cvFileName = cvFileName;
+  if (rawText !== undefined) payload.raw_text = rawText;
+  if (originalFilename !== undefined) payload.original_filename = originalFilename;
+  if (sourceMode !== undefined) payload.source_mode = sourceMode;
+  if (targetRegion !== undefined) payload.target_region = targetRegion;
+  if (targetSector !== undefined) payload.target_sector = targetSector;
+  if (latestAnalysis !== undefined) payload.latest_analysis = latestAnalysis;
+
+  const response = await apiClient.put('/api/cv/me', payload);
   return response.data;
 };
 

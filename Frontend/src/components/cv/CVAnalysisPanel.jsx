@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
 import {
   Sparkles,
@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   TrendingUp,
   Target,
-  FileCheck2,
   ChevronDown,
   ChevronUp,
   Loader2,
@@ -19,18 +18,15 @@ import {
   Check,
   Copy,
   ArrowRight,
-  Search,
   Building2,
-  FileText,
-  RefreshCw,
   SlidersHorizontal,
   HelpCircle
 } from 'lucide-react';
 
 import { useCareer, UNIVERSAL_SECTORS } from '../../context/CareerContext';
-import { analyzeUniversalCV } from '../../services/api';
+import { analyzeUniversalCV, runClientUniversalCvAnalysis } from '../../services/api';
 
-export const CVAnalysisPanel = ({ onAppliedSolution }) => {
+export const CVAnalysisPanel = ({ onAppliedSolution, isReviewingExternal = false }) => {
   const {
     cvData,
     cvAnalysis,
@@ -51,39 +47,53 @@ export const CVAnalysisPanel = ({ onAppliedSolution }) => {
   const [copiedSolutionId, setCopiedSolutionId] = useState(null);
   const [appliedSolutions, setAppliedSolutions] = useState({});
 
-  // Auto-run initial analysis if none exists yet
+  const handleRunAnalysis = useCallback(
+    async (customMode = analysisMode, customSector = targetSector, customJd = jobDescriptionText) => {
+      setIsLoading(true);
+      const toastId = toast.loading('Reviewing your active CV...', { id: 'cv-analysis-run' });
+
+      try {
+        const result = await analyzeUniversalCV({
+          cv: cvData,
+          mode: customMode,
+          sector: customSector,
+          jobDescription: customJd
+        });
+
+        setCvAnalysis(result);
+        toast.success(
+          customMode === 'jd_match'
+            ? `Review Complete: ${result.cvQualityScore}/100 Score • ${result.jdMatchScore}% JD Match`
+            : `Review Complete: ${result.cvQualityScore}/100 Score`,
+          { id: toastId, icon: '✨' }
+        );
+      } catch {
+        const deterministic = runClientUniversalCvAnalysis({
+          cv: cvData,
+          mode: customMode,
+          sector: customSector,
+          jobDescription: customJd
+        });
+        setCvAnalysis(deterministic);
+        toast.success(
+          customMode === 'jd_match'
+            ? `Review Complete: ${deterministic.cvQualityScore}/100 Score • ${deterministic.jdMatchScore}% JD Match`
+            : `Review Complete: ${deterministic.cvQualityScore}/100 Score`,
+          { id: toastId, icon: '✨' }
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [analysisMode, targetSector, jobDescriptionText, cvData, setCvAnalysis]
+  );
+
+  // Auto-run review on the active CV when opening AI Review & Fix if not yet analyzed
   useEffect(() => {
-    if (!cvAnalysis && cvData) {
+    if (!cvAnalysis && cvData && !isReviewingExternal) {
       handleRunAnalysis();
     }
-  }, []);
-
-  const handleRunAnalysis = async (customMode = analysisMode, customSector = targetSector, customJd = jobDescriptionText) => {
-    setIsLoading(true);
-    const toastId = toast.loading('Evaluating 12 modules across 8 weighted criteria...', { id: 'cv-analysis-run' });
-
-    try {
-      const result = await analyzeUniversalCV({
-        cv: cvData,
-        mode: customMode,
-        sector: customSector,
-        jobDescription: customJd
-      });
-
-      setCvAnalysis(result);
-      toast.success(
-        customMode === 'jd_match'
-          ? `Analysis Complete: ${result.cvQualityScore}/100 Quality • ${result.jdMatchScore}% JD Match`
-          : `Universal Analysis Complete: ${result.cvQualityScore}/100 Quality Score`,
-        { id: toastId, icon: '✨' }
-      );
-    } catch (err) {
-      console.error('Analysis error:', err);
-      toast.error('Unable to complete deep analysis. Using cached evaluation.', { id: toastId });
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, [cvAnalysis, cvData, isReviewingExternal, handleRunAnalysis]);
 
   const toggleCriteriaExpand = (id) => {
     setExpandedCriteria((prev) => ({
@@ -126,151 +136,106 @@ export const CVAnalysisPanel = ({ onAppliedSolution }) => {
     });
   };
 
-  const report = cvAnalysis || {
-    cvQualityScore: 92,
-    overallConfidence: 94,
-    sector: targetSector || 'IT & Software',
-    mode: analysisMode,
-    jdMatchScore: 88,
-    eligibilityTier: 'Tier 1: High Match (Interview Ready)',
-    criteriaBreakdown: [],
-    modulesAudit: [],
-    gapAnalysis: { matchedSkills: [], missingSkills: [] },
-    actionableSolutions: []
-  };
+  const report = useMemo(
+    () =>
+      cvAnalysis ||
+      runClientUniversalCvAnalysis({
+        cv: cvData || {},
+        mode: analysisMode,
+        sector: targetSector || 'IT & Software',
+        jobDescription: jobDescriptionText
+      }),
+    [cvAnalysis, cvData, analysisMode, targetSector, jobDescriptionText]
+  );
 
   return (
     <div className="space-y-6">
       {/* ============================================================== */}
-      {/* 1. CONTROL BAR: Mode Switcher & Sector Selector               */}
+      {/* 1. COMPACT TARGET CONTEXT (SECTOR & OPTIONAL JD MATCH)          */}
       {/* ============================================================== */}
-      <div className="bg-base-100 border border-base-300 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-base-300">
+      <div className="bg-base-100 border border-base-300 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="badge badge-xs bg-primary text-primary-content font-bold uppercase tracking-wider">
-                Multi-Sector Engine
-              </span>
-              <span className="text-xs text-base-content/60 font-medium">
-                14 Universal Industries
-              </span>
-            </div>
-            <h2 className="text-base font-bold text-primary mt-1">
-              AI CV Analysis & Solution Center
+            <h2 className="text-base font-bold text-primary flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-secondary" />
+              <span>AI Review &amp; Fix</span>
             </h2>
+            <p className="text-xs text-base-content/60 mt-0.5">
+              Resume score, missing keywords, and one-click bullet improvements.
+            </p>
           </div>
 
-          {/* Mode Segmented Switcher */}
-          <div className="flex bg-base-200 p-1 rounded-xl border border-base-300/80 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setAnalysisMode('general');
-                handleRunAnalysis('general', targetSector, jobDescriptionText);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                analysisMode === 'general'
-                  ? 'bg-base-100 text-primary shadow-xs'
-                  : 'text-base-content/65 hover:text-base-content'
-              }`}
-            >
-              <FileCheck2 className="w-3.5 h-3.5 text-accent" />
-              <span>General Audit</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setAnalysisMode('jd_match');
-                handleRunAnalysis('jd_match', targetSector, jobDescriptionText);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                analysisMode === 'jd_match'
-                  ? 'bg-primary text-primary-content shadow-xs'
-                  : 'text-base-content/65 hover:text-base-content'
-              }`}
-            >
-              <Target className="w-3.5 h-3.5" />
-              <span>JD Match Mode</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode = analysisMode === 'jd_match' ? 'general' : 'jd_match';
+              setAnalysisMode(nextMode);
+            }}
+            className={`btn btn-xs rounded-lg gap-1.5 font-semibold shrink-0 ${
+              analysisMode === 'jd_match'
+                ? 'btn-primary text-primary-content'
+                : 'btn-outline border-base-300 text-primary hover:bg-base-200'
+            }`}
+          >
+            <Target className="w-3.5 h-3.5" />
+            <span>{analysisMode === 'jd_match' ? 'Hide Job Description' : 'Match a Job Description'}</span>
+          </button>
         </div>
 
-        {/* Sector Selection & Run Button */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-          <div className="sm:col-span-8 flex items-center gap-2">
-            <label className="text-xs font-bold text-base-content/70 shrink-0 flex items-center gap-1">
-              <Building2 className="w-3.5 h-3.5 text-secondary" />
-              <span>Target Sector:</span>
-            </label>
-            <select
-              value={targetSector}
-              onChange={(e) => {
-                setTargetSector(e.target.value);
-                handleRunAnalysis(analysisMode, e.target.value, jobDescriptionText);
-              }}
-              className="select select-sm select-bordered w-full bg-base-100 border-base-300 text-xs font-medium focus:border-primary text-primary rounded-lg"
-            >
-              {UNIVERSAL_SECTORS.map((sector) => (
-                <option key={sector} value={sector}>
-                  {sector}
-                </option>
-              ))}
-            </select>
+        {(isLoading || isReviewingExternal) && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-primary/5 border border-primary/15 text-xs font-medium text-primary">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+            <span>Reviewing your active CV...</span>
           </div>
+        )}
 
-          <div className="sm:col-span-4 flex justify-end">
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => handleRunAnalysis()}
-              className="btn btn-sm btn-primary w-full sm:w-auto rounded-xl gap-2 font-semibold shadow-xs"
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Auditing...</span>
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Run Deep Analysis</span>
-                </>
-              )}
-            </button>
-          </div>
+        <div className="flex items-center gap-2 pt-1">
+          <label className="text-xs font-semibold text-base-content/70 shrink-0 flex items-center gap-1">
+            <Building2 className="w-3.5 h-3.5 text-secondary" />
+            <span>Target Sector:</span>
+          </label>
+          <select
+            value={targetSector}
+            onChange={(e) => {
+              setTargetSector(e.target.value);
+              handleRunAnalysis(analysisMode, e.target.value, jobDescriptionText);
+            }}
+            className="select select-sm select-bordered w-full bg-base-100 border-base-300 text-xs font-medium focus:border-primary text-primary rounded-lg"
+          >
+            {UNIVERSAL_SECTORS.map((sector) => (
+              <option key={sector} value={sector}>
+                {sector}
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* Mode B: Job Description Input Drawer */}
         {analysisMode === 'jd_match' && (
           <div className="pt-3 border-t border-base-300 space-y-2 animate-fadeIn">
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-primary flex items-center gap-1.5">
                 <Target className="w-3.5 h-3.5 text-accent" />
-                Target Job Description (JD) Requirements
+                Target Job Description (Optional)
               </span>
               <span className="text-[11px] text-base-content/50">
-                {jobDescriptionText.length} characters entered
+                {jobDescriptionText.length} chars
               </span>
             </div>
             <textarea
-              rows={4}
+              rows={3}
               value={jobDescriptionText}
               onChange={(e) => setJobDescriptionText(e.target.value)}
-              placeholder="Paste the target job posting description, key responsibilities, or required qualification criteria here to benchmark your CV match..."
+              placeholder="Paste the job posting description here to check keyword overlap..."
               className="textarea textarea-sm w-full bg-base-200/50 border border-base-300 rounded-xl text-xs font-mono text-primary leading-relaxed focus:border-primary focus:bg-base-100 focus:outline-hidden"
             />
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] text-base-content/60">
-                Tip: Paste the full job description from LinkedIn, Indeed, or career portals.
-              </p>
+            <div className="flex items-center justify-end">
               <button
                 type="button"
                 disabled={isLoading || !jobDescriptionText.trim()}
                 onClick={() => handleRunAnalysis('jd_match', targetSector, jobDescriptionText)}
-                className="btn btn-xs btn-outline border-base-300 text-primary hover:bg-primary hover:text-primary-content gap-1 font-semibold"
+                className="btn btn-xs btn-primary gap-1 font-semibold"
               >
-                <span>Re-Score Match</span>
+                <span>Compare With JD</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
@@ -377,14 +342,11 @@ export const CVAnalysisPanel = ({ onAppliedSolution }) => {
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setAnalysisMode('jd_match');
-                  handleRunAnalysis('jd_match', targetSector, jobDescriptionText);
-                }}
+                onClick={() => setAnalysisMode('jd_match')}
                 className="btn btn-xs btn-outline border-base-300 text-primary hover:bg-primary hover:text-primary-content gap-1.5 font-semibold mt-1"
               >
                 <Target className="w-3 h-3 text-secondary" />
-                <span>Switch to JD Match Mode</span>
+                <span>Paste Job Description to Compare</span>
               </button>
             </div>
           )}
@@ -761,7 +723,11 @@ export const CVAnalysisPanel = ({ onAppliedSolution }) => {
                     ) : (
                       <>
                         <Sparkles className="w-3.5 h-3.5 text-secondary" />
-                        <span>✨ Apply Solution to CV</span>
+                        <span>
+                          {sol.section === 'experience' || sol.section === 'projects'
+                            ? 'Fix Weak Bullets'
+                            : 'Apply Fix to CV'}
+                        </span>
                       </>
                     )}
                   </button>

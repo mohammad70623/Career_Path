@@ -119,6 +119,11 @@ def _run_safe_user_migrations() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS encrypted_google_refresh_token TEXT",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_gmail_enabled BOOLEAN NOT NULL DEFAULT FALSE",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
+                "ALTER TABLE cv_profiles ADD COLUMN IF NOT EXISTS raw_text TEXT",
+                "ALTER TABLE cv_profiles ADD COLUMN IF NOT EXISTS source_mode VARCHAR NOT NULL DEFAULT 'manual'",
+                "ALTER TABLE cv_profiles ADD COLUMN IF NOT EXISTS target_region VARCHAR",
+                "ALTER TABLE cv_profiles ADD COLUMN IF NOT EXISTS target_sector VARCHAR",
+                "ALTER TABLE cv_profiles ADD COLUMN IF NOT EXISTS latest_analysis_json TEXT",
             ]
             for stmt in statements:
                 conn.execute(text(stmt))
@@ -142,6 +147,20 @@ def _run_safe_user_migrations() -> None:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_id ON users (google_id)"))
+
+            cv_cols = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(cv_profiles)")).fetchall()
+            }
+            sqlite_cv_cols = {
+                "raw_text": "TEXT",
+                "source_mode": "TEXT NOT NULL DEFAULT 'manual'",
+                "target_region": "TEXT",
+                "target_sector": "TEXT",
+                "latest_analysis_json": "TEXT",
+            }
+            for col_name, col_def in sqlite_cv_cols.items():
+                if col_name not in cv_cols:
+                    conn.execute(text(f"ALTER TABLE cv_profiles ADD COLUMN {col_name} {col_def}"))
 
 
 def _get_admin_emails() -> set[str]:
@@ -1074,19 +1093,125 @@ async def admin_applications_endpoint(
 # Authenticated User CV & Job Application Sync Routes (Neon PostgreSQL)
 # ============================================================================
 
-@app.get("/api/user/cv")
-async def get_user_cv_endpoint(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Fetches the authenticated user's persisted CV profile and base64 PDF."""
-    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+def _normalize_cv_payload_for_storage(cv_obj: Optional[dict], raw_text: Optional[str] = None) -> dict:
+    """Normalize CV JSON into consistent camelCase structured fields before persistence."""
+    src = dict(cv_obj or {})
+    if raw_text is not None and not src.get("rawText"):
+        src["rawText"] = raw_text
+
+    experience_val = src.get("experience")
+    if (not experience_val or isinstance(experience_val, str)) and isinstance(src.get("experienceList"), list) and src.get("experienceList"):
+        experience_val = src.get("experienceList")
+
+    projects_val = src.get("projects")
+    if (not projects_val or isinstance(projects_val, str)) and isinstance(src.get("projectsList"), list) and src.get("projectsList"):
+        projects_val = src.get("projectsList")
+
+    skills_val = src.get("skills", "")
+    if isinstance(skills_val, list):
+        skills_val = ", ".join(str(s).strip() for s in skills_val if str(s).strip())
+
+    certs_val = src.get("certifications", "")
+    if isinstance(certs_val, list):
+        certs_val = "\n".join(str(c).strip() for c in certs_val if str(c).strip())
+
+    return {
+        "fullName": src.get("fullName") or src.get("full_name") or "",
+        "targetRole": src.get("targetRole") or src.get("target_role") or "",
+        "email": src.get("email") or "",
+        "phone": src.get("phone") or "",
+        "location": src.get("location") or "",
+        "linkedin": src.get("linkedin") or "",
+        "github": src.get("github") or "",
+        "portfolio": src.get("portfolio") or "",
+        "summary": src.get("summary") or "",
+        "skills": skills_val or "",
+        "experience": experience_val if experience_val is not None else [],
+        "projects": projects_val if projects_val is not None else [],
+        "education": src.get("education") if isinstance(src.get("education"), list) else [],
+        "certifications": certs_val or "",
+        "rawText": src.get("rawText") or raw_text or "",
+    }
+
+
+def _upsert_user_cv_record(
+    db: Session,
+    user_id: int,
+    profile_data: Optional[dict],
+    *,
+    raw_text: Optional[str] = None,
+    filename: Optional[str] = None,
+    pdf_base64: Optional[str] = None,
+    source_mode: Optional[str] = None,
+    target_region: Optional[str] = None,
+    target_sector: Optional[str] = None,
+    latest_analysis: Optional[dict] = None,
+) -> CVProfileRecord:
+    """Insert or update a user's persisted CV record in PostgreSQL."""
+    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == user_id).first()
+    now = utc_now()
+    normalized = _normalize_cv_payload_for_storage(profile_data, raw_text=raw_text)
+    serialized_profile = json.dumps(normalized)
+    resolved_raw = raw_text if raw_text is not None else (normalized.get("rawText") or None)
+
+    if rec is None:
+        rec = CVProfileRecord(
+            user_id=user_id,
+            profile_json=serialized_profile,
+            raw_text=resolved_raw,
+            cv_pdf_base64=pdf_base64 if pdf_base64 is not None else None,
+            cv_file_name=filename if filename is not None else None,
+            source_mode=(source_mode or "manual").strip() or "manual",
+            target_region=target_region,
+            target_sector=target_sector,
+            latest_analysis_json=json.dumps(latest_analysis) if latest_analysis is not None else None,
+            updated_at=now,
+        )
+        db.add(rec)
+    else:
+        rec.profile_json = serialized_profile
+        if resolved_raw is not None:
+            rec.raw_text = resolved_raw
+        if pdf_base64 is not None:
+            rec.cv_pdf_base64 = pdf_base64 or None
+        if filename is not None:
+            rec.cv_file_name = filename or None
+        if source_mode:
+            rec.source_mode = source_mode.strip()
+        if target_region is not None:
+            rec.target_region = target_region or None
+        if target_sector is not None:
+            rec.target_sector = target_sector or None
+        if latest_analysis is not None:
+            rec.latest_analysis_json = json.dumps(latest_analysis)
+        rec.updated_at = now
+
+    db.commit()
+    db.refresh(rec)
+    return rec
+
+
+def _serialize_cv_record(rec: Optional[CVProfileRecord], user: User) -> dict:
+    """Serialize persisted CV record cleanly for both /api/cv/me and /api/user/cv consumers."""
     if rec is None:
         return {
+            "has_saved_cv": False,
             "hasProfile": False,
+            "cv_data": None,
             "profile": None,
-            "cvPdfBase64": "",
+            "starterUser": {
+                "fullName": user.full_name or "",
+                "email": user.email or "",
+            },
+            "raw_text": "",
+            "original_filename": "",
             "cvFileName": "",
+            "source_mode": "manual",
+            "target_region": None,
+            "target_sector": None,
+            "latest_analysis": None,
+            "cvPdfBase64": "",
+            "updated_at": None,
             "updatedAt": None,
         }
 
@@ -1095,15 +1220,51 @@ async def get_user_cv_endpoint(
     except Exception:
         profile = {}
 
+    if rec.raw_text and not profile.get("rawText"):
+        profile["rawText"] = rec.raw_text
+
+    latest_analysis = None
+    if rec.latest_analysis_json:
+        try:
+            latest_analysis = json.loads(rec.latest_analysis_json)
+        except Exception:
+            latest_analysis = None
+
+    updated_iso = ensure_utc(rec.updated_at).isoformat() if rec.updated_at else None
+    raw_text_val = rec.raw_text or profile.get("rawText") or ""
+    filename_val = rec.cv_file_name or ""
+
     return {
+        "has_saved_cv": True,
         "hasProfile": True,
+        "cv_data": profile,
         "profile": profile,
+        "raw_text": raw_text_val,
+        "original_filename": filename_val,
+        "cvFileName": filename_val,
+        "source_mode": rec.source_mode or "manual",
+        "target_region": rec.target_region,
+        "target_sector": rec.target_sector,
+        "latest_analysis": latest_analysis,
         "cvPdfBase64": rec.cv_pdf_base64 or "",
-        "cvFileName": rec.cv_file_name or "",
-        "updatedAt": ensure_utc(rec.updated_at).isoformat() if rec.updated_at else None,
+        "updated_at": updated_iso,
+        "updatedAt": updated_iso,
     }
 
 
+@app.get("/api/cv/me")
+@app.get("/api/user/cv")
+async def get_user_cv_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Fetches the authenticated user's persisted CV profile, raw text, analysis, and base64 PDF."""
+    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+    return _serialize_cv_record(rec, current_user)
+
+
+@app.put("/api/cv/me")
+@app.post("/api/cv/save")
 @app.put("/api/user/cv")
 async def save_user_cv_endpoint(
     req: UserCvSaveRequest,
@@ -1111,32 +1272,29 @@ async def save_user_cv_endpoint(
     db: Session = Depends(get_db),
 ):
     """Creates or updates the authenticated user's CV profile in Neon PostgreSQL."""
-    rec = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
-    now = utc_now()
-    serialized = json.dumps(req.profile or {})
-
-    if rec is None:
-        rec = CVProfileRecord(
-            user_id=current_user.id,
-            profile_json=serialized,
-            cv_pdf_base64=req.cvPdfBase64 if req.cvPdfBase64 is not None else None,
-            cv_file_name=req.cvFileName if req.cvFileName is not None else None,
-            updated_at=now,
-        )
-        db.add(rec)
-    else:
-        rec.profile_json = serialized
-        if req.cvPdfBase64 is not None:
-            rec.cv_pdf_base64 = req.cvPdfBase64 or None
-        if req.cvFileName is not None:
-            rec.cv_file_name = req.cvFileName or None
-        rec.updated_at = now
-
-    db.commit()
-    db.refresh(rec)
+    payload = req.profile if req.profile is not None else (req.cv_data or {})
+    filename = req.original_filename if req.original_filename is not None else req.cvFileName
+    rec = _upsert_user_cv_record(
+        db,
+        current_user.id,
+        payload,
+        raw_text=req.raw_text,
+        filename=filename,
+        pdf_base64=req.cvPdfBase64,
+        source_mode=req.source_mode,
+        target_region=req.target_region,
+        target_sector=req.target_sector,
+        latest_analysis=req.latest_analysis,
+    )
+    updated_iso = ensure_utc(rec.updated_at).isoformat()
     return {
         "status": "saved",
-        "updatedAt": ensure_utc(rec.updated_at).isoformat(),
+        "has_saved_cv": True,
+        "hasProfile": True,
+        "cvFileName": rec.cv_file_name or "",
+        "source_mode": rec.source_mode or "manual",
+        "updated_at": updated_iso,
+        "updatedAt": updated_iso,
     }
 
 
@@ -1249,9 +1407,15 @@ async def patch_user_application_status_endpoint(
     return {"application": _serialize_application(rec)}
 
 @app.post("/api/cv/parse", response_model=CVProfile)
-async def parse_cv_endpoint(file: UploadFile = File(...)):
+@app.post("/api/cv/upload", response_model=CVProfile)
+async def parse_cv_endpoint(
+    file: UploadFile = File(...),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
-    Accepts an uploaded PDF or DOCX file, extracts text, and parses it into a structured CVProfile.
+    Accepts an uploaded PDF or DOCX file, extracts text, parses it into a structured CVProfile,
+    and automatically upserts the parsed CV into PostgreSQL when authenticated.
     """
     if not file.filename:
         raise HTTPException(
@@ -1269,6 +1433,21 @@ async def parse_cv_endpoint(file: UploadFile = File(...)):
     try:
         file_bytes = await file.read()
         cv_profile = await parse_cv_file(file_bytes, file.filename)
+
+        if current_user is not None:
+            pdf_data_uri: Optional[str] = ""
+            if ext == "pdf" and len(file_bytes) <= 4 * 1024 * 1024:
+                pdf_data_uri = f"data:application/pdf;base64,{base64.b64encode(file_bytes).decode('ascii')}"
+            _upsert_user_cv_record(
+                db,
+                current_user.id,
+                cv_profile.model_dump(),
+                raw_text=cv_profile.rawText,
+                filename=file.filename,
+                pdf_base64=pdf_data_uri,
+                source_mode="upload",
+            )
+
         return cv_profile
     except ValueError as ve:
         raise HTTPException(
@@ -1322,7 +1501,11 @@ async def predict_career_endpoint(req: CareerPredictRequest):
         )
 
 @app.post("/api/cv/analyze", response_model=CVAnalyzeResponse)
-async def analyze_cv_endpoint(req: CVAnalyzeRequest):
+async def analyze_cv_endpoint(
+    req: CVAnalyzeRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Step 6B: Universal Multi-Sector AI CV Analysis & JD Match Engine.
     Evaluates 12 core modules across 8 weighted criteria (100 pts max)
@@ -1330,6 +1513,13 @@ async def analyze_cv_endpoint(req: CVAnalyzeRequest):
     """
     try:
         result = await analyze_cv_profile(req)
+        if current_user is not None:
+            existing = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+            if existing is not None:
+                existing.latest_analysis_json = json.dumps(result.model_dump())
+                if req.targetSector:
+                    existing.target_sector = req.targetSector
+                db.commit()
         return result
     except Exception as e:
         raise HTTPException(
@@ -1338,6 +1528,7 @@ async def analyze_cv_endpoint(req: CVAnalyzeRequest):
         )
 
 @app.post("/api/jobs/search", response_model=LiveJobsSearchResponse)
+@app.post("/api/jobs/discover", response_model=LiveJobsSearchResponse)
 async def search_jobs_endpoint(req: LiveJobsSearchRequest):
     """
     Real-time Tavily Job Discovery + Automated ML Scam Guard Verification.
@@ -1413,6 +1604,22 @@ async def smart_apply_send_endpoint(
         to_email = (req.toEmail or "").strip()
         res: Optional[ExecuteApplyResponse] = None
 
+        effective_cv = req.cv
+        effective_pdf_b64 = req.cvPdfBase64
+        effective_pdf_name = req.cvFileName
+        if current_user is not None and not effective_pdf_b64:
+            saved_cv = db.query(CVProfileRecord).filter(CVProfileRecord.user_id == current_user.id).first()
+            if saved_cv is not None:
+                if saved_cv.cv_pdf_base64:
+                    effective_pdf_b64 = saved_cv.cv_pdf_base64
+                if saved_cv.cv_file_name and not effective_pdf_name:
+                    effective_pdf_name = saved_cv.cv_file_name
+                if effective_cv is None and saved_cv.profile_json:
+                    try:
+                        effective_cv = CVProfile(**json.loads(saved_cv.profile_json))
+                    except Exception:
+                        pass
+
         if (
             current_user is not None
             and to_email
@@ -1421,7 +1628,7 @@ async def smart_apply_send_endpoint(
         ):
             refresh_token = decrypt_secret(current_user.encrypted_google_refresh_token)
             if refresh_token:
-                pdf_bytes, filename = resolve_cv_pdf(req.cv, req.cvPdfBase64, req.cvFileName)
+                pdf_bytes, filename = resolve_cv_pdf(effective_cv, effective_pdf_b64, effective_pdf_name)
                 now_iso = utc_now().isoformat()
                 subject_line = (req.subject or f"Application for {req.jobTitle or 'Open Role'}").strip()
                 body_text = req.emailBody or req.coverLetter or "Please find my attached CV."
@@ -1465,6 +1672,9 @@ async def smart_apply_send_endpoint(
 
         if res is None:
             sender_display_name: Optional[str] = None
+            req.cv = effective_cv
+            req.cvPdfBase64 = effective_pdf_b64
+            req.cvFileName = effective_pdf_name
             req.senderEmail = ""
             req.senderPassword = ""
             if current_user is not None:

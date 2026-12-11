@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -6,38 +6,46 @@ import {
   Briefcase,
   ExternalLink,
   Search,
-  Filter,
   CheckCircle2,
   XCircle,
   Clock,
   MapPin,
   Building2,
-  ChevronDown,
-  ChevronUp,
   BookmarkPlus,
   BookmarkCheck,
   RefreshCw,
   Sparkles,
   AlertOctagon,
   Eye,
-  SlidersHorizontal,
   DollarSign,
   Globe,
   Zap
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
+import { GlobalLocationFilter } from '../components/GlobalLocationFilter';
 import { MLFraudScannerCard } from '../components/jobs/MLFraudScannerCard';
 import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
 import { SmartApplyModal } from '../components/jobs/SmartApplyModal';
-import { searchLiveJobsWithGuard } from '../services/api';
+import {
+  getMatchBadgeMeta,
+  hasMeaningfulCvData,
+  searchLiveJobsWithGuard
+} from '../services/api';
+import {
+  ALL_CITIES_OPTION,
+  ALL_STATES_OPTION,
+  GLOBAL_REMOTE_COUNTRY,
+  GLOBAL_REMOTE_REGION
+} from '../data/globalLocations';
 
 export const LiveJobsPage = () => {
   const {
     cvData,
+    cvVersion,
+    isCvHydrating,
     jobFilters,
-    updateFilter,
-    resetFilters,
+    applyLocationPreset,
     liveJobs,
     setLiveJobs,
     updateLiveJobsWithTelemetry,
@@ -56,20 +64,44 @@ export const LiveJobsPage = () => {
   // High Scam Risk Warning Modal State
   const [warningModalJob, setWarningModalJob] = useState(null);
 
-  // Initial load: Fetch live jobs broadly (useFilters = false) if list is empty
-  useEffect(() => {
-    if (!liveJobs || liveJobs.length === 0) {
-      handleFetchLiveJobs(false);
+  const filterSignature = JSON.stringify(jobFilters);
+  const lastFetchedSignatureRef = useRef('');
+
+  const activeTargetLocationLabel = useMemo(() => {
+    if (jobFilters.region === GLOBAL_REMOTE_REGION || jobFilters.country === GLOBAL_REMOTE_COUNTRY) {
+      return 'Remote Worldwide';
     }
-  }, []);
+    const parts = [
+      jobFilters.city && jobFilters.city !== ALL_CITIES_OPTION ? jobFilters.city : null,
+      jobFilters.country || null
+    ].filter(Boolean);
+    return parts.join(', ') || 'Selected Location';
+  }, [jobFilters.region, jobFilters.country, jobFilters.city]);
+
+  // Auto-trigger strict filter-driven job search after persisted CV hydrates or whenever CV/filters change
+  useEffect(() => {
+    if (isCvHydrating) return;
+    const requestSig = `${cvVersion}|${filterSignature}`;
+    if (lastFetchedSignatureRef.current === requestSig && liveJobs && liveJobs.length > 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastFetchedSignatureRef.current = requestSig;
+      handleFetchLiveJobs(true, { silentToast: true });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [cvVersion, filterSignature, isCvHydrating]);
 
   // Compute live telemetry metrics
+  const hasCvLoaded = useMemo(() => hasMeaningfulCvData(cvData), [cvData]);
+
   const telemetry = useMemo(() => {
     const total = liveJobs.length;
     const safeCount = liveJobs.filter((j) => j.safetyStatus === 'safe').length;
     const flaggedCount = liveJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
-    const totalMatch = liveJobs.reduce((acc, curr) => acc + (curr.cvMatchScore || 80), 0);
-    const avgMatch = total > 0 ? Math.round(totalMatch / total) : 92;
+    const scoredJobs = liveJobs.filter((j) => j.cvMatchScore !== null && j.cvMatchScore !== undefined);
+    const totalMatch = scoredJobs.reduce((acc, curr) => acc + Number(curr.cvMatchScore), 0);
+    const avgMatch = scoredJobs.length > 0 ? Math.round(totalMatch / scoredJobs.length) : null;
 
     return {
       total,
@@ -102,32 +134,42 @@ export const LiveJobsPage = () => {
     });
   }, [liveJobs, safetyFilter, searchQuery]);
 
-  // Re-fetch live jobs using API / Dynamic ML Generator
-  const handleFetchLiveJobs = async (useFilters = false) => {
+  // Re-fetch live jobs strictly matching active filters (never silently broadens on 0 results)
+  const handleFetchLiveJobs = async (useFilters = true, { silentToast = false } = {}) => {
     setIsFetching(true);
-    const targetLabel = useFilters
-      ? `${jobFilters.industry || cvData.targetRole || 'Engineering'} in ${jobFilters.city || jobFilters.country || 'Global'}`
-      : `${cvData.targetRole || 'Engineering'}`;
-    const toastId = toast.loading(`Scanning live verified openings for ${targetLabel}...`, { id: 'job-fetch' });
+    lastFetchedSignatureRef.current = filterSignature;
+    const targetLabel = `${jobFilters.industry && jobFilters.industry !== 'All' ? jobFilters.industry : cvData.targetRole || 'Engineering'} in ${activeTargetLocationLabel}`;
+    const toastId = silentToast
+      ? null
+      : toast.loading(`Scanning live verified openings for ${targetLabel}...`, { id: 'job-fetch' });
 
     try {
-      const results = await searchLiveJobsWithGuard(cvData, jobFilters, useFilters);
-      if (Array.isArray(results) && results.length > 0) {
-        if (updateLiveJobsWithTelemetry) {
-          updateLiveJobsWithTelemetry(results);
-        } else {
-          setLiveJobs(results);
-        }
-        toast.success(`Discovered ${results.length} live jobs (${results.filter(j => j.safetyStatus === 'safe').length} verified safe)`, {
-          id: toastId,
-          icon: '✨'
-        });
+      const results = await searchLiveJobsWithGuard(cvData, jobFilters, Boolean(useFilters));
+      const cleanResults = Array.isArray(results) ? results : [];
+      if (updateLiveJobsWithTelemetry) {
+        updateLiveJobsWithTelemetry(cleanResults);
       } else {
-        throw new Error('No jobs returned');
+        setLiveJobs(cleanResults);
+      }
+
+      if (toastId) {
+        if (cleanResults.length > 0) {
+          toast.success(
+            `Discovered ${cleanResults.length} matching jobs in ${activeTargetLocationLabel} (${cleanResults.filter((j) => j.safetyStatus === 'safe').length} verified safe)`,
+            { id: toastId, icon: '✨' }
+          );
+        } else {
+          toast(`No live jobs matched ${activeTargetLocationLabel} with current filters.`, {
+            id: toastId,
+            icon: '🔍'
+          });
+        }
       }
     } catch (error) {
       console.warn('[Fetch Jobs Error]', error.message);
-      toast.error('Using current verified listing cache.', { id: toastId });
+      if (toastId) {
+        toast.error('Could not fetch live jobs right now.', { id: toastId });
+      }
     } finally {
       setIsFetching(false);
     }
@@ -185,16 +227,16 @@ export const LiveJobsPage = () => {
             </h1>
 
             <p className="text-sm text-gray-600 max-w-3xl leading-relaxed">
-  Job openings matched to your profile as a{' '}
-  <strong className="text-gray-900">{cvData.targetRole || 'Software Specialist'}</strong> in{' '}
-  <strong className="text-gray-900">{jobFilters.city}, {jobFilters.country}</strong>. Every listing is screened for fake employers, upfront fee scams, and suspicious links before appearing here.
-</p>
+              Job openings strictly matched to your profile as a{' '}
+              <strong className="text-gray-900">{cvData.targetRole || 'Software Specialist'}</strong> in{' '}
+              <strong className="text-gray-900">{activeTargetLocationLabel}</strong>. Every listing is screened for fake employers, upfront fee scams, and suspicious links before appearing here.
+            </p>
           </div>
 
           {/* Action Button */}
           <div className="flex items-center gap-3">
             <button
-              onClick={() => handleFetchLiveJobs(false)}
+              onClick={() => handleFetchLiveJobs(true)}
               disabled={isFetching}
               className="btn btn-sm bg-gray-900 hover:bg-black text-white rounded-xl px-4 h-10 font-semibold gap-2 shadow-xs transition-all disabled:opacity-60"
             >
@@ -240,133 +282,25 @@ export const LiveJobsPage = () => {
               Average CV Match
             </p>
             <p className="text-xl font-bold text-gray-900 mt-1">
-              {telemetry.avgMatch}% <span className="text-xs font-normal text-gray-500">Fit</span>
+              {telemetry.avgMatch !== null ? (
+                <>
+                  {telemetry.avgMatch}% <span className="text-xs font-normal text-gray-500">Fit</span>
+                </>
+              ) : (
+                <span className="text-sm font-semibold text-gray-400">Upload CV</span>
+              )}
             </p>
           </div>
         </div>
       </div>
 
-      {/* 2. REFINEMENT & TARGETING FILTERS BAR */}
-      <div className="card bg-white border border-gray-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-gray-700" />
-            <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
-              Live Search Targeting & Geographic Filters
-            </span>
-            <span className="text-[11px] text-gray-500 font-medium hidden md:inline">
-              (Directs Tavily crawler & market salary benchmarks)
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                resetFilters();
-                handleFetchLiveJobs(false);
-              }}
-              disabled={isFetching}
-              className="btn btn-xs btn-ghost text-gray-600 hover:text-gray-900 text-[11px] gap-1 font-semibold"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Reset to All</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleFetchLiveJobs(true)}
-              disabled={isFetching}
-              className="btn btn-xs bg-gray-900 hover:bg-black text-white font-semibold rounded-lg px-3.5 h-7 gap-1.5 shadow-2xs transition-all disabled:opacity-60"
-            >
-              <Filter className="w-3 h-3 text-emerald-400" />
-              <span>Apply Filters</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Inputs Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-gray-100">
-          {/* Country */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-600 block">
-              Country
-            </label>
-            <select
-              value={jobFilters.country || 'Bangladesh'}
-              onChange={(e) => updateFilter('country', e.target.value)}
-              className="w-full text-xs py-1.5 px-2.5 rounded-lg border border-gray-200 bg-gray-50/50 text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
-            >
-              <option value="Bangladesh">Bangladesh</option>
-              <option value="United States">United States</option>
-              <option value="United Kingdom">United Kingdom</option>
-              <option value="Germany">Germany</option>
-              <option value="Canada">Canada</option>
-              <option value="Singapore">Singapore</option>
-              <option value="Australia">Australia</option>
-              <option value="India">India</option>
-              <option value="Global">Global / Remote</option>
-            </select>
-          </div>
-
-          {/* City */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-600 block">
-              City / State
-            </label>
-            <input
-              type="text"
-              value={jobFilters.city || ''}
-              onChange={(e) => updateFilter('city', e.target.value)}
-              placeholder="e.g. Dhaka, New York, Berlin"
-              className="w-full text-xs py-1.5 px-2.5 rounded-lg border border-gray-200 bg-gray-50/50 text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
-            />
-          </div>
-
-          {/* Industry / Sector */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-600 block">
-              Industry Sector
-            </label>
-            <select
-              value={jobFilters.industry || 'IT & Software'}
-              onChange={(e) => updateFilter('industry', e.target.value)}
-              className="w-full text-xs py-1.5 px-2.5 rounded-lg border border-gray-200 bg-gray-50/50 text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
-            >
-              <option value="All">All Sectors</option>
-              <option value="IT & Software">IT & Software</option>
-              <option value="Healthcare">Healthcare</option>
-              <option value="Banking & Finance">Banking & Finance</option>
-              <option value="Engineering">Engineering</option>
-              <option value="Education">Education</option>
-              <option value="Business & Management">Business & Management</option>
-              <option value="Research & Science">Research & Science</option>
-              <option value="Marketing & Sales">Marketing & Sales</option>
-              <option value="Design & Creative">Design & Creative</option>
-              <option value="Logistics & Supply Chain">Logistics & Supply Chain</option>
-            </select>
-          </div>
-
-          {/* Job Type / Work Mode */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-600 block">
-              Work Mode / Type
-            </label>
-            <select
-              value={jobFilters.jobType || 'All'}
-              onChange={(e) => updateFilter('jobType', e.target.value)}
-              className="w-full text-xs py-1.5 px-2.5 rounded-lg border border-gray-200 bg-gray-50/50 text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
-            >
-              <option value="All">All Modes</option>
-              <option value="Full-time • Remote">Remote</option>
-              <option value="Full-time • Hybrid">Hybrid</option>
-              <option value="Full-time • On-site">On-site</option>
-              <option value="Contract">Contract</option>
-              <option value="Part-time">Part-time</option>
-            </select>
-          </div>
-        </div>
-      </div>
+      {/* 2. GLOBAL SEARCHABLE LOCATION & EMPLOYMENT FILTERS */}
+      <GlobalLocationFilter
+        liveResultCount={filteredJobs.length}
+        liveResultLabel="matching jobs"
+        showApplyButton
+        onApplyFilters={() => handleFetchLiveJobs(true)}
+      />
 
       {/* 3. SAFETY FILTER & KEYWORD CONTROLS */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-white border border-gray-200 rounded-2xl shadow-2xs">
@@ -434,25 +368,63 @@ export const LiveJobsPage = () => {
           </div>
 
           {filteredJobs.length === 0 ? (
-            <div className="p-12 text-center bg-white border border-gray-200 rounded-2xl space-y-3">
-              <div className="w-12 h-12 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center mx-auto">
+            <div className="p-10 text-center bg-white border border-gray-200 rounded-2xl space-y-4">
+              <div className="w-12 h-12 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center mx-auto">
                 <Search className="w-6 h-6" />
               </div>
-              <h3 className="text-sm font-bold text-gray-900">
-                No matching jobs found
-              </h3>
-              <p className="text-xs text-gray-500 max-w-sm mx-auto">
-                Try switching the safety filter to "All Listings" or adjusting your search keywords.
-              </p>
-              <button
-                onClick={() => {
-                  setSafetyFilter('all');
-                  setSearchQuery('');
-                }}
-                className="btn btn-xs btn-outline border-gray-300 text-gray-700"
-              >
-                Clear Filters
-              </button>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-gray-900">
+                  No live jobs matched {activeTargetLocationLabel} with current filters
+                </h3>
+                <p className="text-xs text-gray-500 max-w-md mx-auto">
+                  Strict filtering is active so unrelated locations or mismatched roles are hidden. You can broaden your target location below:
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {jobFilters.country && jobFilters.country !== GLOBAL_REMOTE_COUNTRY && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyLocationPreset({
+                        region: jobFilters.region,
+                        country: jobFilters.country,
+                        state: ALL_STATES_OPTION,
+                        city: ALL_CITIES_OPTION
+                      })
+                    }
+                    className="btn btn-xs btn-primary rounded-lg font-semibold"
+                  >
+                    All Cities in {jobFilters.country}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyLocationPreset({
+                      region: GLOBAL_REMOTE_REGION,
+                      country: GLOBAL_REMOTE_COUNTRY,
+                      state: ALL_STATES_OPTION,
+                      city: ALL_CITIES_OPTION,
+                      jobType: 'Remote'
+                    })
+                  }
+                  className="btn btn-xs btn-outline border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-lg font-semibold"
+                >
+                  Remote Jobs
+                </button>
+                {(safetyFilter !== 'all' || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSafetyFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="btn btn-xs btn-ghost text-gray-600 rounded-lg"
+                  >
+                    Clear Keyword / Safety Filter
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             filteredJobs.map((job) => {
@@ -460,6 +432,9 @@ export const LiveJobsPage = () => {
               const isSafe = rawStatus.includes('safe');
               const isScam = rawStatus.includes('scam') || rawStatus.includes('high') || (job.fraudProbability >= 70);
               const alreadySaved = isJobSaved(job.id);
+              const matchBadge = getMatchBadgeMeta(job.cvMatchScore, hasCvLoaded);
+              const matchedList = Array.isArray(job.matchedSkills) ? job.matchedSkills : [];
+              const missingList = Array.isArray(job.missingSkills) ? job.missingSkills : [];
 
               return (
                 <div
@@ -509,11 +484,18 @@ export const LiveJobsPage = () => {
                       </div>
                     </div>
 
-                    {/* Key Metrics: CV Match % & ML Safety Badges */}
+                    {/* Key Metrics: Dynamic CV Match % & ML Safety Badges */}
                     <div className="flex sm:flex-col items-end gap-1.5 shrink-0">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-900 text-white shadow-2xs">
-                        <Sparkles className="w-3 h-3 text-emerald-400" />
-                        {job.cvMatchScore}% Match
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${matchBadge.className}`}
+                        title={
+                          matchedList.length > 0
+                            ? `${matchBadge.tier} • Matched: ${matchedList.slice(0, 4).join(', ')}`
+                            : matchBadge.tier
+                        }
+                      >
+                        <Sparkles className={`w-3 h-3 ${matchBadge.iconClass}`} />
+                        <span>{matchBadge.text}</span>
                       </span>
 
                       {/* Safety Badge */}
@@ -560,6 +542,28 @@ export const LiveJobsPage = () => {
                   <p className="text-sm text-slate-500 line-clamp-1 leading-relaxed mt-2" title={job.description}>
                     {job.description ? job.description.replace(/(\r\n|\n|\r)/gm, ' ') : 'Detailed job specifications available in full view.'}
                   </p>
+
+                  {/* Dynamic Matched / Missing Skill Signals */}
+                  {(matchedList.length > 0 || missingList.length > 0) && (
+                    <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                      {matchedList.slice(0, 3).map((sk) => (
+                        <span
+                          key={`m-${sk}`}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                        >
+                          ✓ {sk}
+                        </span>
+                      ))}
+                      {missingList.slice(0, 2).map((sk) => (
+                        <span
+                          key={`g-${sk}`}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-gray-100 text-gray-600 border border-gray-200"
+                        >
+                          +{sk}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Action Row */}
                   <div className="flex items-center justify-between gap-2.5 mt-3 pt-3 border-t border-gray-100 flex-wrap">

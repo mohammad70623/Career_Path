@@ -7,11 +7,7 @@ import {
   CheckCircle2,
   Sparkles,
   Printer,
-  ExternalLink,
   Globe,
-  Mail,
-  Phone,
-  MapPin,
   Briefcase,
   GraduationCap,
   Award,
@@ -25,7 +21,8 @@ import {
   Layers,
   Plus,
   Trash2,
-  Download
+  Cloud,
+  RotateCcw
 } from 'lucide-react';
 
 import {
@@ -36,10 +33,12 @@ import {
 import {
   parseCVFile,
   enhanceCVSection,
-  analyzeCVUniversal
+  analyzeCVUniversal,
+  runClientUniversalCvAnalysis
 } from '../services/api';
 import { CVAnalysisPanel } from '../components/cv/CVAnalysisPanel';
 import { CVPreview } from '../components/cv/CVPreview';
+import { GlobalLocationFilter } from '../components/GlobalLocationFilter';
 
 const DEGREE_LEVELS = [
   "Ph.D. / Doctorate",
@@ -51,40 +50,6 @@ const DEGREE_LEVELS = [
   "SSC / Dakhil / Equivalent",
   "O-Level (GCE)"
 ];
-
-/**
- * Dynamic ATS Readiness Scoring Engine
- */
-const calculateAtsScore = (vals, educationList = [], experienceList = [], projectsList = []) => {
-  let score = 38;
-  if (vals.fullName && vals.fullName.trim().length > 2) score += 6;
-  if (vals.targetRole && vals.targetRole.trim().length > 2) score += 6;
-  if (vals.email && vals.email.includes('@')) score += 6;
-  if (vals.phone && vals.phone.trim().length > 5) score += 6;
-  if (vals.location && vals.location.trim().length > 2) score += 4;
-  if (vals.linkedin || vals.github) score += 6;
-  if (vals.summary && vals.summary.trim().length > 40) score += 10;
-
-  const skillsCount = (vals.skills || '')
-    .split(',')
-    .filter(Boolean).length;
-  if (skillsCount >= 8) score += 8;
-  else if (skillsCount >= 4) score += 4;
-
-  const hasExp = (experienceList && experienceList.length > 0) || (vals.experience && vals.experience.length > 50);
-  if (hasExp) score += 8;
-
-  const hasProj = (projectsList && projectsList.length > 0) || (vals.projects && vals.projects.length > 40);
-  if (hasProj) score += 8;
-
-  // Multi-level education bonus
-  if (educationList && educationList.length >= 2) score += 8;
-  else if (educationList && educationList.length === 1) score += 4;
-
-  if (vals.certifications && vals.certifications.trim().length > 10) score += 6;
-
-  return Math.min(score, 98);
-};
 
 export const MyCVPage = () => {
   const {
@@ -102,17 +67,27 @@ export const MyCVPage = () => {
     jobDescriptionText,
     invalidateCvCaches,
     setCareerTrajectories,
-    cvVersion
+    resetCvData,
+    saveCvToCloud,
+    refreshSavedCv,
+    hasSavedCv,
+    isCvHydrating,
+    cvSyncState
   } = useCareer();
 
-  // Mode Switcher: "manual" vs "upload" (default "manual")
-  const [activeTab, setActiveTab] = useState(uploadedFile ? 'upload' : 'manual');
+  const skipFormResetRef = useRef(false);
+  const formSyncTimerRef = useRef(null);
 
-  // Preview View: 'uploaded' (exact uploaded doc) vs 'template' (interactive A4 sheet)
-  const [previewView, setPreviewView] = useState(uploadedFile ? 'uploaded' : 'template');
+  // Left Editor Mode: "manual" (Edit Details) vs "upload" (Upload CV)
+  const [activeTab, setActiveTab] = useState('manual');
 
-  // Right-hand Column Switcher: "preview" vs "analysis" (default "preview")
+  // Preview View: defaults to 'template' (single source of truth cvData A4 preview)
+  const [previewView, setPreviewView] = useState('template');
+
+  // Right-hand Panel Switcher: "preview" (Live Preview) vs "analysis" (AI Review & Fix)
   const [rightPanelTab, setRightPanelTab] = useState('preview');
+  const [isReviewingCv, setIsReviewingCv] = useState(false);
+  const [showTargetSelector, setShowTargetSelector] = useState(false);
 
   // Upload states
   const [isUploading, setIsUploading] = useState(false);
@@ -217,8 +192,12 @@ export const MyCVPage = () => {
     name: 'education'
   });
 
-  // Synchronize form when external cvData changes
+  // Synchronize form when external cvData changes (login hydration, upload, AI solution)
   useEffect(() => {
+    if (skipFormResetRef.current) {
+      skipFormResetRef.current = false;
+      return;
+    }
     reset({
       fullName: cvData.fullName || '',
       targetRole: cvData.targetRole || '',
@@ -237,29 +216,74 @@ export const MyCVPage = () => {
     });
   }, [cvData, reset]);
 
+  // Hydrate fresh from PostgreSQL on /my-cv mount when no unsaved edits exist
+  useEffect(() => {
+    if (!hasSavedCv && refreshSavedCv) {
+      refreshSavedCv();
+    }
+  }, []);
+
+  // Auto-sync manual form typing to CareerContext -> triggers debounced 1.5s PostgreSQL save
+  useEffect(() => {
+    const subscription = watch((values, info) => {
+      if (isCvHydrating) return;
+      if (info?.type !== 'change' && !info?.name) return;
+
+      if (formSyncTimerRef.current) {
+        clearTimeout(formSyncTimerRef.current);
+      }
+      formSyncTimerRef.current = setTimeout(() => {
+        skipFormResetRef.current = true;
+        setCvData((prev) => ({
+          ...prev,
+          ...values,
+          experience: values.experience || [],
+          projects: values.projects || [],
+          education: values.education || [],
+          rawText: prev.rawText || ''
+        }));
+      }, 120);
+    });
+
+    return () => {
+      subscription.unsubscribe();
+      if (formSyncTimerRef.current) {
+        clearTimeout(formSyncTimerRef.current);
+      }
+    };
+  }, [watch, isCvHydrating, setCvData]);
+
   // Real-time watched values to power the live A4 preview
   const formValues = watch();
-  const watchedEducation = watch('education') || [];
   const watchedExperience = watch('experience') || [];
   const watchedProjects = watch('projects') || [];
-  const atsScore = calculateAtsScore(formValues, watchedEducation, watchedExperience, watchedProjects);
 
-  // Form submission handler: builds & syncs to CareerContext
-  const onSubmit = (data) => {
-    const updated = {
-      ...data,
-      experience: data.experience || [],
-      projects: data.projects || [],
-      education: data.education || [],
-      rawText: cvData.rawText || ''
-    };
+  const buildCurrentCvPayload = (vals = formValues) => ({
+    ...vals,
+    experience: vals.experience || [],
+    projects: vals.projects || [],
+    education: vals.education || [],
+    rawText: cvData.rawText || uploadedFile?.rawText || ''
+  });
+
+  // Form submission handler & explicit Save CV button: builds & persists immediately to PostgreSQL
+  const onSubmit = async (data) => {
+    if (formSyncTimerRef.current) {
+      clearTimeout(formSyncTimerRef.current);
+      formSyncTimerRef.current = null;
+    }
+    const updated = buildCurrentCvPayload(data);
     if (invalidateCvCaches) {
       invalidateCvCaches();
     } else if (setCareerTrajectories) {
       setCareerTrajectories(null);
     }
+    skipFormResetRef.current = true;
     setCvData(updated);
-    toast.success('CV successfully saved & synchronized across NextJob!', {
+    if (saveCvToCloud) {
+      await saveCvToCloud(updated);
+    }
+    toast.success('CV saved to your account & synchronized across NextJob!', {
       icon: '✨'
     });
   };
@@ -307,9 +331,16 @@ export const MyCVPage = () => {
 
     try {
       const enhanced = await enhanceCVSection('summary', currentSummary, role);
-      if (enhanced && enhanced.trim()) {
-        setValue('summary', enhanced.trim(), { shouldDirty: true });
-        toast.success('Summary enhanced via OpenAI GPT-4o-mini!', {
+      const enhancedText = enhanced && enhanced.trim() ? enhanced.trim() : '';
+      if (enhancedText) {
+        setValue('summary', enhancedText, { shouldDirty: true });
+        const nextCv = buildCurrentCvPayload({ ...formValues, summary: enhancedText });
+        skipFormResetRef.current = true;
+        setCvData(nextCv);
+        if (saveCvToCloud) {
+          saveCvToCloud(nextCv);
+        }
+        toast.success('Summary enhanced & saved to cloud!', {
           icon: '✨'
         });
       }
@@ -320,7 +351,13 @@ export const MyCVPage = () => {
         : `Results-driven ${role} with comprehensive expertise in neural architectures, distributed training frameworks, and high-throughput backend services. Adept at transforming business requirements into explainable, production-ready AI solutions with validated latency and accuracy gains.`;
 
       setValue('summary', fallbackText, { shouldDirty: true });
-      toast.success('Summary enhanced with executive phrasing!', {
+      const nextCv = buildCurrentCvPayload({ ...formValues, summary: fallbackText });
+      skipFormResetRef.current = true;
+      setCvData(nextCv);
+      if (saveCvToCloud) {
+        saveCvToCloud(nextCv);
+      }
+      toast.success('Summary enhanced & saved!', {
         icon: '✨'
       });
     } finally {
@@ -337,9 +374,20 @@ export const MyCVPage = () => {
 
     try {
       const enhanced = await enhanceCVSection('experience', currentDesc, role);
-      if (enhanced && enhanced.trim()) {
-        setValue(`experience.${index}.description`, enhanced.trim(), { shouldDirty: true });
-        toast.success(`Experience #${index + 1} enhanced with action verbs & metrics!`, {
+      const enhancedText = enhanced && enhanced.trim() ? enhanced.trim() : '';
+      if (enhancedText) {
+        setValue(`experience.${index}.description`, enhancedText, { shouldDirty: true });
+        const nextExp = [...watchedExperience];
+        if (nextExp[index]) {
+          nextExp[index] = { ...nextExp[index], description: enhancedText };
+        }
+        const nextCv = buildCurrentCvPayload({ ...formValues, experience: nextExp });
+        skipFormResetRef.current = true;
+        setCvData(nextCv);
+        if (saveCvToCloud) {
+          saveCvToCloud(nextCv);
+        }
+        toast.success(`Experience #${index + 1} enhanced & saved!`, {
           icon: '✨'
         });
       }
@@ -350,7 +398,17 @@ export const MyCVPage = () => {
         : `• Led design and deployment of core systems for ${role}, ensuring 99.8% availability.\n• Optimized resource utilization and automated CI/CD workflows, slashing cycle times by 40%.`;
 
       setValue(`experience.${index}.description`, fallback, { shouldDirty: true });
-      toast.success(`Experience #${index + 1} polished with action verbs!`, {
+      const nextExp = [...watchedExperience];
+      if (nextExp[index]) {
+        nextExp[index] = { ...nextExp[index], description: fallback };
+      }
+      const nextCv = buildCurrentCvPayload({ ...formValues, experience: nextExp });
+      skipFormResetRef.current = true;
+      setCvData(nextCv);
+      if (saveCvToCloud) {
+        saveCvToCloud(nextCv);
+      }
+      toast.success(`Experience #${index + 1} polished & saved!`, {
         icon: '✨'
       });
     } finally {
@@ -367,9 +425,20 @@ export const MyCVPage = () => {
 
     try {
       const enhanced = await enhanceCVSection('projects', currentDesc, title);
-      if (enhanced && enhanced.trim()) {
-        setValue(`projects.${index}.description`, enhanced.trim(), { shouldDirty: true });
-        toast.success(`Project #${index + 1} enhanced with quantifiable impact!`, {
+      const enhancedText = enhanced && enhanced.trim() ? enhanced.trim() : '';
+      if (enhancedText) {
+        setValue(`projects.${index}.description`, enhancedText, { shouldDirty: true });
+        const nextProj = [...watchedProjects];
+        if (nextProj[index]) {
+          nextProj[index] = { ...nextProj[index], description: enhancedText };
+        }
+        const nextCv = buildCurrentCvPayload({ ...formValues, projects: nextProj });
+        skipFormResetRef.current = true;
+        setCvData(nextCv);
+        if (saveCvToCloud) {
+          saveCvToCloud(nextCv);
+        }
+        toast.success(`Project #${index + 1} enhanced & saved!`, {
           icon: '✨'
         });
       }
@@ -380,7 +449,17 @@ export const MyCVPage = () => {
         : `• Architected ${title} from conception to deployment with modern frameworks.\n• Delivered measurable performance gains and integrated monitoring dashboards.`;
 
       setValue(`projects.${index}.description`, fallback, { shouldDirty: true });
-      toast.success(`Project #${index + 1} enhanced with impact metrics!`, {
+      const nextProj = [...watchedProjects];
+      if (nextProj[index]) {
+        nextProj[index] = { ...nextProj[index], description: fallback };
+      }
+      const nextCv = buildCurrentCvPayload({ ...formValues, projects: nextProj });
+      skipFormResetRef.current = true;
+      setCvData(nextCv);
+      if (saveCvToCloud) {
+        saveCvToCloud(nextCv);
+      }
+      toast.success(`Project #${index + 1} enhanced & saved!`, {
         icon: '✨'
       });
     } finally {
@@ -412,15 +491,18 @@ export const MyCVPage = () => {
     setIsUploading(true);
     setUploadStep('Extracting file and connecting to FastAPI...');
 
-    // Convert uploaded PDF to Base64 in CareerContext for automatic Smart Apply attachment
+    // Read uploaded PDF Base64 synchronously via Promise so cloud save has exact file bytes
+    let pdfBase64Data = '';
     if (fileName.endsWith('.pdf')) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string' && setUploadedCvPdf) {
-          setUploadedCvPdf(reader.result, file.name);
-        }
-      };
-      reader.readAsDataURL(file);
+      pdfBase64Data = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+      if (pdfBase64Data && setUploadedCvPdf) {
+        setUploadedCvPdf(pdfBase64Data, file.name);
+      }
     } else if (setUploadedCvPdf) {
       setUploadedCvPdf('', '');
     }
@@ -474,7 +556,7 @@ export const MyCVPage = () => {
       const fileRecord = {
         name: file.name,
         type: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-        url: blobUrl,
+        url: pdfBase64Data || blobUrl,
         rawText: rawExtractedText
       };
 
@@ -486,57 +568,39 @@ export const MyCVPage = () => {
       }
 
       setUploadedFile(fileRecord);
-      setPreviewView('uploaded');
+      setPreviewView('template');
 
       const updatedCv = {
-        fullName: parsed.fullName || 'Candidate',
-        targetRole: parsed.targetRole || 'Software Engineer',
-        email: parsed.email || '',
+        fullName: parsed.fullName || cvData.fullName || '',
+        targetRole: parsed.targetRole || cvData.targetRole || '',
+        email: parsed.email || cvData.email || '',
         phone: parsed.phone || '',
-        location: parsed.location || `${selectedCountry}, ${selectedRegion}`,
+        location: parsed.location || '',
         linkedin: parsed.linkedin || '',
         github: parsed.github || '',
         portfolio: parsed.portfolio || '',
         summary: parsed.summary || '',
         skills: typeof parsed.skills === 'string' ? parsed.skills : (parsed.skills || []).join(', '),
-        experience: normalizedExperience.length > 0 ? normalizedExperience : [
-          {
-            id: 'exp-1',
-            role: parsed.targetRole || 'Software Engineer',
-            company: 'Tech Innovations Ltd',
-            duration: '2023 - Present',
-            location: `${selectedCountry}`,
-            description: '• Developed core features and enterprise workflows with high reliability.\n• Accelerated service throughput by 30% through modular architecture.'
-          }
-        ],
-        projects: normalizedProjects.length > 0 ? normalizedProjects : [
-          {
-            id: 'proj-1',
-            title: 'Enterprise Core Platform',
-            techStack: 'Python, FastAPI, Docker',
-            link: '',
-            description: '• Engineered microservices handling high-concurrency requests.\n• Implemented automated CI/CD validation gates.'
-          }
-        ],
-        education: normalizedEducation.length > 0 ? normalizedEducation : [
-          {
-            id: `edu-1`,
-            level: "B.Sc. / Bachelor's (Honours)",
-            major: 'Computer Science and Engineering',
-            institution: 'Leading University',
-            year: '2020 - 2024',
-            grade: 'CGPA: 3.88 / 4.00'
-          }
-        ],
+        experience: normalizedExperience,
+        projects: normalizedProjects,
+        education: normalizedEducation,
         certifications: typeof parsed.certifications === 'string' ? parsed.certifications : (parsed.certifications || []).join('\n'),
         rawText: rawExtractedText
       };
 
-      // Sync state and form
+      // Sync single-source-of-truth state, editor form, and persist immediately to PostgreSQL
       setCvData(updatedCv);
       reset(updatedCv);
+      if (saveCvToCloud) {
+        saveCvToCloud(updatedCv, {
+          cvPdfBase64: pdfBase64Data,
+          cvFileName: file.name,
+          rawText: rawExtractedText,
+          sourceMode: 'upload'
+        });
+      }
 
-      // Automatically trigger fresh backend analysis on the newly parsed CV with rawText intact
+      // Automatically trigger fresh backend review on the newly parsed CV
       analyzeCVUniversal(updatedCv, {
         mode: analysisMode,
         sector: targetSector,
@@ -544,117 +608,20 @@ export const MyCVPage = () => {
         uploadedFile: fileRecord
       }).then((newAnalysis) => {
         if (newAnalysis) setCvAnalysis(newAnalysis);
-      }).catch((e) => console.warn('[Auto-Analysis notice]', e));
+      }).catch((err) => console.warn('[Auto-Review notice]', err));
 
-      toast.success('CV parsed & analyzed via FastAPI + OpenAI!', {
+      toast.success('CV parsed & synced to your editor and Live Preview!', {
         icon: '🤖',
         duration: 4000
       });
-      setActiveTab('upload');
+      setActiveTab('manual');
+      setRightPanelTab('preview');
     } catch (error) {
-      console.warn('[Upload] Live parse encountered issue, applying intelligent extraction:', error.message);
-      toast.error(`Backend notice: ${error.message}. Form populated with structured template.`, {
+      console.error('[Upload] Failed to parse uploaded file:', error.message);
+      URL.revokeObjectURL(blobUrl);
+      toast.error(`Could not parse CV: ${error.message}. Please try another PDF or DOCX file.`, {
         duration: 5000
       });
-
-      // Preserve file record for preview even if fallback
-      const fileRecord = {
-        name: file.name,
-        type: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-        url: blobUrl,
-        rawText: `Document: ${file.name}\nCandidate: Mohammad Al-Amin\nRole: Senior Machine Learning & Systems Engineer`
-      };
-      setUploadedFile(fileRecord);
-      setPreviewView('uploaded');
-
-      // Graceful fallback profile ensures UI continuity
-      const fallbackCv = {
-        fullName: 'Mohammad Al-Amin',
-        targetRole: 'Senior Machine Learning & Systems Engineer',
-        email: 'mohammad.alamin.ai@example.com',
-        phone: '+880 1712 345678',
-        location: `${selectedCountry}, ${selectedRegion}`,
-        linkedin: 'https://linkedin.com/in/mohammad-alamin-ai',
-        github: 'https://github.com/mohammad-alamin',
-        portfolio: 'https://alamin-ai.dev',
-        summary:
-          'Specialist Machine Learning Engineer with 4+ years of proven expertise in architecting high-throughput fraud detection models, distributed neural training pipelines, and production generative AI workflows.',
-        skills:
-          'Python, PyTorch, TensorFlow, FastAPI, Docker, Kubernetes, AWS SageMaker, Scikit-Learn, Hugging Face, Redis, PostgreSQL, MLflow',
-        experience: [
-          {
-            id: 'exp-1',
-            role: 'Lead Machine Learning Engineer',
-            company: 'NeuralFin Intelligence Labs',
-            duration: '2023 - Present',
-            location: 'Dhaka, Bangladesh',
-            description: `• Built transaction anomaly detection system guarding 150K+ daily transactions with 99.2% accuracy.\n• Engineered contrastive learning embeddings that reduced false fraud rejections by 41%.\n• Managed GPU microservice autoscaling in Kubernetes, reducing cluster costs by 32%.`
-          },
-          {
-            id: 'exp-2',
-            role: 'Senior AI & Data Systems Engineer',
-            company: 'Quantum Analytics Asia',
-            duration: '2021 - 2023',
-            location: 'Dhaka, Bangladesh',
-            description: `• Deployed domain-adapted conversational AI copilot and recommendation systems, enhancing client user engagement by 48%.\n• Implemented automated model observability, data drift alerts, and CI/CD validation gates in PyTorch, reducing deployment downtime by 40%.`
-          }
-        ],
-        projects: [
-          {
-            id: 'proj-1',
-            title: 'GuardianML — Real-Time Transaction Anomaly Detector',
-            techStack: 'PyTorch, FastAPI, Redis, Kafka, Docker',
-            link: 'https://github.com/mohammad-alamin/guardian-ml',
-            description: `• High-throughput financial stream classifier operating at sub-45ms P99 latency.\n• Explainable AI interface using SHAP for regulatory audit compliance.`
-          },
-          {
-            id: 'proj-2',
-            title: 'NextGen Job Scraper & Scam Verifier',
-            techStack: 'Python, BeautifulSoup, Tavily API, OpenAI GPT-4o, React',
-            link: 'https://github.com/mohammad-alamin/job-verifier',
-            description: `• Created autonomous multi-source job intelligence crawler cross-referencing ghost postings against verified corporate registries.\n• Protected 50,000+ active candidates from fraudulent recruitment operations.`
-          }
-        ],
-        education: [
-          {
-            id: 'edu-1',
-            level: "B.Sc. / Bachelor's (Honours)",
-            major: 'Computer Science and Engineering',
-            institution: 'Leading University',
-            year: '2020 - 2024',
-            grade: 'CGPA: 3.88 / 4.00'
-          },
-          {
-            id: 'edu-2',
-            level: 'HSC / Alim / Equivalent',
-            major: 'Science',
-            institution: 'Sylhet Govt. College',
-            year: '2019',
-            grade: 'GPA: 5.00 / 5.00'
-          },
-          {
-            id: 'edu-3',
-            level: 'SSC / Dakhil / Equivalent',
-            major: 'Science',
-            institution: 'Sylhet Govt. Pilot High School',
-            year: '2017',
-            grade: 'GPA: 5.00 / 5.00'
-          }
-        ],
-        certifications: `AWS Certified Machine Learning – Specialty (2024)\nDeepLearning.AI — Deep Learning Specialization`,
-        rawText: fileRecord.rawText
-      };
-
-      setCvData(fallbackCv);
-      reset(fallbackCv);
-      analyzeCVUniversal(fallbackCv, {
-        mode: analysisMode,
-        sector: targetSector,
-        jobDescription: jobDescriptionText
-      }).then((newAnalysis) => {
-        if (newAnalysis) setCvAnalysis(newAnalysis);
-      }).catch((e) => console.warn('[Auto-Analysis notice]', e));
-      setActiveTab('upload');
     } finally {
       setIsUploading(false);
       setUploadStep('');
@@ -685,9 +652,9 @@ export const MyCVPage = () => {
     }
   };
 
-  // Download exact original uploaded file when in uploaded mode, or print A4 template
+  // Download exact original uploaded file when in uploaded mode, or print A4 template cleanly
   const handleDownloadOrPrint = () => {
-    if (uploadedFile && previewView === 'uploaded') {
+    if (uploadedFile && previewView === 'uploaded' && rightPanelTab === 'preview') {
       const a = document.createElement('a');
       a.href = uploadedFile.url;
       a.download = uploadedFile.name;
@@ -697,42 +664,70 @@ export const MyCVPage = () => {
       toast.success(`Downloading exact original file: ${uploadedFile.name}`, {
         icon: '📄'
       });
+    } else if (rightPanelTab !== 'preview' || previewView !== 'template') {
+      setRightPanelTab('preview');
+      setPreviewView('template');
+      setTimeout(() => window.print(), 80);
     } else {
       window.print();
     }
   };
 
-  // Deep AI Analysis triggered on current CV (incorporating uploaded file's raw text if present)
-  const handleAnalyzeAndFixClick = async () => {
+  // Explicit Reset / Start Blank handler
+  const handleResetToBlank = () => {
+    if (formSyncTimerRef.current) {
+      clearTimeout(formSyncTimerRef.current);
+      formSyncTimerRef.current = null;
+    }
+    resetCvData();
+    setPreviewView('template');
+    setActiveTab('manual');
+    toast.success('Started a blank resume with your account details.');
+  };
+
+  // Unified primary review flow triggered by "Review & Fix CV"
+  const handleReviewAndFixClick = async () => {
     setRightPanelTab('analysis');
-    const currentProfile = {
-      ...cvData,
-      ...formValues,
-      rawText: uploadedFile?.rawText || cvData.rawText || ''
-    };
-    const toastId = toast.loading('Running deep AI analysis on current CV...', { id: 'cv-analysis-run' });
+    setIsReviewingCv(true);
+    const currentProfile = buildCurrentCvPayload(formValues);
+    const toastId = toast.loading('Reviewing your CV for score, keywords, and improvements...', {
+      id: 'cv-analysis-run'
+    });
     try {
       const res = await analyzeCVUniversal(currentProfile, {
         mode: analysisMode,
         sector: targetSector,
-        jobDescription: jobDescriptionText
+        jobDescription: jobDescriptionText,
+        uploadedFile
       });
       if (res) {
         setCvAnalysis(res);
-        toast.success(`Analysis Complete: ${res.cvQualityScore || res.overallQualityScore}/100 Quality Score`, {
+        toast.success(`Review Complete: ${res.cvQualityScore || res.overallQualityScore}/100 Score`, {
           id: toastId,
           icon: '✨'
         });
       }
-    } catch (e) {
-      toast.error('Analysis completed with cached benchmarks.', { id: toastId });
+    } catch {
+      const deterministic = runClientUniversalCvAnalysis({
+        cv: currentProfile,
+        mode: analysisMode,
+        sector: targetSector,
+        jobDescription: jobDescriptionText
+      });
+      setCvAnalysis(deterministic);
+      toast.success(`Review Complete: ${deterministic.cvQualityScore}/100 Score`, {
+        id: toastId,
+        icon: '✨'
+      });
+    } finally {
+      setIsReviewingCv(false);
     }
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 print-shell-reset">
       {/* Editorial Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-base-300">
+      <div className="no-print flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-base-300">
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="badge badge-sm font-semibold tracking-wider uppercase bg-primary text-primary-content">
@@ -750,58 +745,85 @@ export const MyCVPage = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-base-300 bg-base-100 text-xs font-medium text-base-content/80 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Single Clean Cloud Sync Status Pill */}
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-base-300 bg-base-100 text-xs font-medium text-base-content/75">
+            {isCvHydrating || cvSyncState?.status === 'loading' ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                <span>Loading saved CV...</span>
+              </>
+            ) : cvSyncState?.status === 'saving' ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                <span>Saving...</span>
+              </>
+            ) : cvSyncState?.status === 'saved' ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="text-emerald-700 font-semibold">
+                  Saved to cloud
+                  {cvSyncState.updatedAt
+                    ? ` • ${
+                        Date.now() - new Date(cvSyncState.updatedAt).getTime() < 90000
+                          ? 'Just now'
+                          : new Date(cvSyncState.updatedAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit'
+                            })
+                      }`
+                    : ''}
+                </span>
+              </>
+            ) : cvSyncState?.status === 'error' ? (
+              <>
+                <Cloud className="w-3.5 h-3.5 text-warning" />
+                <span className="text-warning font-semibold">Sync retry pending</span>
+              </>
+            ) : (
+              <>
+                <Cloud className="w-3.5 h-3.5 text-base-content/45" />
+                <span>Auto-save ready</span>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowTargetSelector((prev) => !prev)}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-base-300 bg-base-100 hover:bg-base-200/70 text-xs font-medium text-base-content/80 shadow-2xs transition-colors"
+            title="Click to customize target country, city & employment filters"
+          >
             <Globe className="w-3.5 h-3.5 text-accent" />
             <span>
               Target: {selectedCountry} ({selectedRegion})
             </span>
-          </div>
-
-          <button
-            onClick={handleAnalyzeAndFixClick}
-            className="btn btn-sm btn-primary gap-1.5 shadow-xs"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-secondary" />
-            <span>🔍 Analyze & Fix CV</span>
-          </button>
-
-          <button
-            onClick={handleDownloadOrPrint}
-            className="btn btn-sm btn-outline border-base-300 text-primary hover:bg-base-200 gap-1.5 shadow-2xs"
-            title={uploadedFile && previewView === 'uploaded' ? 'Download original file' : 'Print/Save A4 PDF'}
-          >
-            {uploadedFile && previewView === 'uploaded' ? (
-              <>
-                <Download className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Download Original</span>
-              </>
-            ) : (
-              <>
-                <Printer className="w-3.5 h-3.5" />
-                <span>Download PDF</span>
-              </>
-            )}
           </button>
         </div>
       </div>
 
+      {showTargetSelector && (
+        <div className="no-print">
+          <GlobalLocationFilter
+            showApplyButton
+            onApplyFilters={() => setShowTargetSelector(false)}
+          />
+        </div>
+      )}
+
       {/* Main Split Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start print-shell-reset">
         {/* ============================================================== */}
         {/* LEFT COLUMN: Structured CV Builder Card (lg:col-span-6)         */}
         {/* ============================================================== */}
-        <div className="lg:col-span-6 space-y-6">
+        <div className="lg:col-span-6 space-y-6 no-print">
           <div className="card bg-base-100 border border-base-300 rounded-2xl p-6 shadow-sm">
             {/* Top Segmented Pill Switcher */}
-            <div className="flex items-center justify-between pb-5 border-b border-base-300 mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-base-300 mb-6">
               <div className="flex bg-base-200 p-1 rounded-xl border border-base-300/80">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('upload');
-                    if (uploadedFile) setPreviewView('uploaded');
-                  }}
+                  onClick={() => setActiveTab('upload')}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
                     activeTab === 'upload'
                       ? 'bg-primary text-primary-content shadow-xs'
@@ -809,17 +831,14 @@ export const MyCVPage = () => {
                   }`}
                 >
                   <UploadCloud className="w-4 h-4" />
-                  <span>Upload a file</span>
+                  <span>Upload CV</span>
                   {uploadedFile && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                   )}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('manual');
-                    setPreviewView('template');
-                  }}
+                  onClick={() => setActiveTab('manual')}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
                     activeTab === 'manual'
                       ? 'bg-primary text-primary-content shadow-xs'
@@ -827,14 +846,19 @@ export const MyCVPage = () => {
                   }`}
                 >
                   <FileText className="w-4 h-4" />
-                  <span>Enter manually</span>
+                  <span>Edit Details</span>
                 </button>
               </div>
 
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-base-content/60 font-medium">
-                <span className="w-2 h-2 rounded-full bg-accent"></span>
-                
-              </div>
+              <button
+                type="button"
+                onClick={handleResetToBlank}
+                className="btn btn-xs btn-ghost text-base-content/65 hover:text-error gap-1.5 font-medium"
+                title="Clear fields and start a fresh blank CV with your account name and email"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset / Start Blank</span>
+              </button>
             </div>
 
             {/* TAB 1: Upload a file */}
@@ -880,12 +904,12 @@ export const MyCVPage = () => {
                           <span className="text-accent underline underline-offset-2">browse</span>
                         </p>
                         <p className="text-xs text-base-content/60 mt-1">
-                          Accepts PDF or DOCX files up to 5 MB (Preserved 100% untouched)
+                          Accepts PDF or DOCX files up to 5 MB
                         </p>
                       </div>
                       <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-base-100 border border-base-300 text-[11px] font-medium text-base-content/70">
-                        <Sparkles className="w-3.5 h-3.5 text-secondary" />
-                        <span>FastAPI structured extraction for multi-entry experience, projects & education</span>
+                        
+                    
                       </div>
                     </div>
                   )}
@@ -906,8 +930,9 @@ export const MyCVPage = () => {
                       type="button"
                       onClick={() => {
                         setUploadedFile(null);
+                        if (setUploadedCvPdf) setUploadedCvPdf('', '');
                         setPreviewView('template');
-                        toast.success('Switched back to manual template mode.');
+                        toast.success('Removed original file attachment; your CV details remain intact.');
                       }}
                       className="btn btn-ghost btn-xs text-error hover:bg-error/10"
                     >
@@ -960,7 +985,7 @@ export const MyCVPage = () => {
                         <input
                           type="text"
                           {...register('fullName', { required: true })}
-                          placeholder="e.g. Mohammad Al-Amin"
+                          placeholder="e.g. Jane Doe"
                           className="input input-sm w-full bg-base-100 border border-base-300 rounded-lg text-sm text-primary focus:border-primary focus:outline-hidden"
                         />
                       </div>
@@ -1114,9 +1139,7 @@ export const MyCVPage = () => {
                       placeholder="Concise 3-4 sentence narrative highlighting your specialization, years of experience, and quantifiable technical outcomes..."
                       className="textarea textarea-sm w-full bg-base-100 border border-base-300 rounded-lg text-sm text-primary leading-relaxed focus:border-primary focus:outline-hidden"
                     />
-                    <p className="text-[11px] text-base-content/50 mt-1">
-                      Tip: Click "✨ Enhance with OpenAI" to connect to FastAPI and rewrite your draft into executive phrasing.
-                    </p>
+                    
                   </div>
                 </div>
 
@@ -1148,9 +1171,7 @@ export const MyCVPage = () => {
                         placeholder="Python, PyTorch, FastAPI, Docker, Kubernetes, LangChain..."
                         className="input input-sm w-full bg-base-100 border border-base-300 rounded-lg text-sm text-primary focus:border-primary focus:outline-hidden"
                       />
-                      <p className="text-[11px] text-base-content/50">
-                        Separate skills with commas. They render as crisp editorial badges in the live preview.
-                      </p>
+                      
                     </div>
                   )}
                 </div>
@@ -1228,7 +1249,7 @@ export const MyCVPage = () => {
                               <input
                                 type="text"
                                 {...register(`experience.${index}.role`, { required: true })}
-                                placeholder="e.g. Lead Machine Learning Engineer"
+                                placeholder="e.g. Senior Product Engineer"
                                 className="input input-xs w-full bg-base-100 border border-base-300 rounded-lg text-xs text-primary focus:border-primary focus:outline-hidden"
                               />
                             </div>
@@ -1240,7 +1261,7 @@ export const MyCVPage = () => {
                               <input
                                 type="text"
                                 {...register(`experience.${index}.company`, { required: true })}
-                                placeholder="e.g. NeuralFin Intelligence Labs"
+                                placeholder="e.g. Acme Systems Ltd"
                                 className="input input-xs w-full bg-base-100 border border-base-300 rounded-lg text-xs text-primary focus:border-primary focus:outline-hidden"
                               />
                             </div>
@@ -1616,19 +1637,16 @@ export const MyCVPage = () => {
                   )}
                 </div>
 
-                {/* Bottom Obsidian Primary Button */}
-                <div className="pt-2">
+                {/* Subtle Auto-Save Status Footer */}
+                <div className="pt-2 border-t border-base-300 flex items-center justify-between text-xs text-base-content/60">
+                  <span>All changes automatically sync to your Live Preview and cloud account.</span>
                   <button
                     type="submit"
-                    disabled={isSubmitting}
-                    className="btn btn-primary w-full rounded-xl text-primary-content font-semibold shadow-xs gap-2 py-3 h-auto"
+                    disabled={isSubmitting || cvSyncState?.status === 'saving'}
+                    className="btn btn-xs btn-ghost text-primary font-semibold"
                   >
-                    <CheckCircle2 className="w-4 h-4 text-accent" />
-                    <span>Build & Sync CV</span>
+                    Sync Now
                   </button>
-                  <p className="text-center text-xs text-base-content/50 mt-2">
-                    PDF or DOCX files also work, up to 5 MB.
-                  </p>
                 </div>
               </form>
             )}
@@ -1638,14 +1656,17 @@ export const MyCVPage = () => {
         {/* ============================================================== */}
         {/* RIGHT COLUMN: Dual Mode (CV Preview & AI CV Analysis)          */}
         {/* ============================================================== */}
-        <div className="lg:col-span-6 space-y-4 lg:sticky lg:top-6">
+        <div className="lg:col-span-6 space-y-4 lg:sticky lg:top-6 print-shell-reset">
           {/* Sticky Top Toolbar with 2-Tab Segmented Switcher */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-base-100 border border-base-300 rounded-xl shadow-2xs">
-            {/* 2-Tab Segmented Switcher */}
+          <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-base-100 border border-base-300 rounded-xl shadow-2xs">
+            {/* Clean 2-Tab Segmented Switcher */}
             <div className="flex bg-base-200 p-1 rounded-xl border border-base-300/80">
               <button
                 type="button"
-                onClick={() => setRightPanelTab('preview')}
+                onClick={() => {
+                  setRightPanelTab('preview');
+                  setPreviewView('template');
+                }}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   rightPanelTab === 'preview'
                     ? 'bg-base-100 text-primary shadow-xs'
@@ -1653,12 +1674,17 @@ export const MyCVPage = () => {
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 text-primary" />
-                <span>A4 Live Preview</span>
+                <span>Live Preview</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setRightPanelTab('analysis')}
+                onClick={() => {
+                  setRightPanelTab('analysis');
+                  if (!cvAnalysis && !isReviewingCv) {
+                    handleReviewAndFixClick();
+                  }
+                }}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   rightPanelTab === 'analysis'
                     ? 'bg-primary text-primary-content shadow-xs'
@@ -1666,54 +1692,35 @@ export const MyCVPage = () => {
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5 text-secondary" />
-                <span>AI CV Analysis & Solutions</span>
-                {cvAnalysis?.cvQualityScore && (
-                  <span className="badge badge-xs bg-accent text-accent-content font-mono font-bold px-1.5">
-                    {cvAnalysis.cvQualityScore}
-                  </span>
-                )}
+                <span>AI Review &amp; Fix</span>
               </button>
             </div>
 
             <div className="flex items-center gap-2 justify-end">
-              {/* Dynamic ATS Readiness Pill */}
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent font-semibold text-xs">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{cvAnalysis?.cvQualityScore || atsScore}/100 Quality</span>
-              </div>
-
               {rightPanelTab === 'preview' && (
                 <button
                   type="button"
                   onClick={handleDownloadOrPrint}
                   className="btn btn-xs btn-outline border-base-300 text-primary hover:bg-primary hover:text-primary-content gap-1 font-semibold"
-                  title={uploadedFile && previewView === 'uploaded' ? 'Download original file' : 'Print/Save PDF'}
+                  title="Download / Print PDF"
                 >
-                  {uploadedFile && previewView === 'uploaded' ? (
-                    <>
-                      <Download className="w-3 h-3 text-emerald-600" />
-                      <span>Original</span>
-                    </>
-                  ) : (
-                    <>
-                      <Printer className="w-3 h-3" />
-                      <span>PDF</span>
-                    </>
-                  )}
+                  <Printer className="w-3 h-3" />
+                  <span>Download PDF</span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Conditional View: AI Analysis Panel vs CV Preview Component */}
+          {/* Conditional View: AI Review & Fix Panel vs Live Preview Component */}
           {rightPanelTab === 'analysis' ? (
-            <div className="max-h-[calc(100vh-140px)] overflow-y-auto pr-1">
-              <CVAnalysisPanel />
+            <div className="max-h-[calc(100vh-140px)] overflow-y-auto pr-1 no-print">
+              <CVAnalysisPanel isReviewingExternal={isReviewingCv} />
             </div>
           ) : (
-            <div className="max-h-[calc(100vh-140px)] overflow-y-auto pr-1">
+            <div className="max-h-[calc(100vh-140px)] overflow-y-auto pr-1 print-shell-reset">
               <CVPreview
                 uploadedFile={uploadedFile}
+                cvData={cvData}
                 formValues={formValues}
                 previewView={previewView}
                 setPreviewView={setPreviewView}
@@ -1722,6 +1729,15 @@ export const MyCVPage = () => {
           )}
         </div>
       </div>
+
+      {showTargetSelector && (
+        <div className="no-print">
+          <GlobalLocationFilter
+            showApplyButton
+            onApplyFilters={() => setShowTargetSelector(false)}
+          />
+        </div>
+      )}
     </div>
   );
 };

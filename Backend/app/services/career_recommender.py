@@ -25,6 +25,10 @@ from app.schemas import (
     CareerPredictResponse,
     JobFilters,
 )
+from app.services.salary_engine import (
+    estimate_dynamic_salary,
+    parse_target_salary_min_usd_monthly,
+)
 
 # Register top-level 'career_utils' alias in sys.modules so joblib unpickles
 # career_utils.comma_tokenizer cleanly regardless of working directory.
@@ -125,7 +129,7 @@ FAMILY_DISCIPLINE_MAP: Dict[str, str] = {
     "Research, Media, Legal & Education": "Academic Research, Legal Counsel & Policy",
 }
 
-# Maps frontend GlobalFilterBar industry selections to model career families
+# Maps frontend GlobalLocationFilter industry selections to model career families
 INDUSTRY_TO_FAMILIES: Dict[str, List[str]] = {
     "IT & Software": ["Software Development", "Cloud, DevOps & Security", "Design", "Data & AI"],
     "AI & Data Science": ["Data & AI"],
@@ -133,6 +137,12 @@ INDUSTRY_TO_FAMILIES: Dict[str, List[str]] = {
     "Finance & FinTech": ["Finance & Banking", "Business & Operations"],
     "E-Commerce": ["Marketing & Sales", "Software Development", "Business & Operations"],
     "Education": ["Research, Media, Legal & Education"],
+    "Engineering": ["Core Engineering", "Software Development"],
+    "Business & Management": ["Business & Operations", "Finance & Banking"],
+    "Marketing & Sales": ["Marketing & Sales"],
+    "Design & Creative": ["Design"],
+    "Logistics & Supply Chain": ["Business & Operations"],
+    "Research & Science": ["Research, Media, Legal & Education", "Health & Life Sciences", "Data & AI"],
 }
 
 # Curated core competencies per role class (supplements & denoises role_profile stats)
@@ -448,6 +458,30 @@ def _assign_track_category(role: str, family: str, rank_idx: int) -> str:
     return "Adjacent & Interdisciplinary"
 
 
+def _extract_cv_experience_years(cv: CVProfile) -> Optional[int]:
+    """Extract numeric years of experience from CV profile for granular seniority scaling."""
+    clean = cv.to_clean_text()
+    exp_text = clean.get("experience", "") or ""
+    summary_text = clean.get("summary", "") or ""
+    role_text = clean.get("targetRole", "") or ""
+    combined_exp = f"{role_text}\n{summary_text}\n{exp_text}".lower()
+
+    yr_matches = [int(y) for y in re.findall(r"\b(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b", combined_exp)]
+    if yr_matches:
+        return max(yr_matches)
+
+    if exp_text.strip():
+        exp_years = [int(y) for y in re.findall(r"\b(19\d{2}|20[0-3]\d)\b", exp_text)]
+        if "present" in exp_text.lower() or "current" in exp_text.lower():
+            exp_years.append(2026)
+        if len(exp_years) >= 2:
+            return max(0, max(exp_years) - min(exp_years))
+
+    if any(k in role_text.lower() for k in ("principal", "lead", "staff", "director", "head of", "chief")):
+        return 8
+    return None
+
+
 def _detect_candidate_seniority(cv: CVProfile, filters: JobFilters) -> Tuple[str, str]:
     """
     Determines candidate seniority tier ('entry' | 'mid' | 'senior') from explicit filter
@@ -535,13 +569,17 @@ def _compute_regional_salary(role: str, family: str, seniority_tier: str, filter
 
     if country_low in {"bangladesh", "bd"}:
         region_key = "bangladesh"
-    elif country_low in {"usa", "united states", "united states of america", "us", "canada"}:
+    elif country_low in {"usa", "united states", "united states of america", "us", "canada", "australia", "new zealand", "singapore"}:
         region_key = "usa"
-    elif country_low in {"uk", "united kingdom", "england", "scotland"}:
+    elif country_low in {"uk", "united kingdom", "england", "scotland", "wales", "northern ireland"}:
         region_key = "uk"
-    elif country_low in {"germany", "france", "netherlands", "spain", "italy", "europe"}:
+    elif country_low in {
+        "germany", "france", "netherlands", "spain", "italy", "europe",
+        "switzerland", "ireland", "sweden", "norway", "denmark", "finland",
+        "austria", "belgium", "portugal", "poland",
+    }:
         region_key = "europe"
-    elif country_low in {"uae", "united arab emirates", "dubai", "abu dhabi"}:
+    elif country_low in {"uae", "united arab emirates", "dubai", "abu dhabi", "qatar", "kuwait", "bahrain", "oman"}:
         region_key = "uae"
     elif country_low in {"saudi arabia", "ksa", "riyadh", "jeddah"}:
         region_key = "saudi_arabia"
@@ -761,9 +799,37 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
     # Rank strictly descending by custom ML predict_proba (matching notebook Top-3 behavior)
     scored_candidates.sort(key=lambda item: (item["prob"], item["overlap_ratio"]), reverse=True)
 
-    # Strictly return ONLY the Top 3 predicted career paths
-    top_candidates = scored_candidates[:3]
+    # Strictly filter trajectories by selected industry when not 'All'
+    allowed_families = INDUSTRY_TO_FAMILIES.get(requested_industry)
+    if requested_industry != "All" and allowed_families:
+        industry_matched = [c for c in scored_candidates if c["family"] in allowed_families]
+        if industry_matched:
+            scored_candidates = industry_matched
+
+    # Strictly return ONLY the Top 3 predicted career paths (respecting TARGET SALARY filter)
     seniority_tier, seniority_label = _detect_candidate_seniority(cv, filters)
+    cv_years = _extract_cv_experience_years(cv)
+    target_salary_min = parse_target_salary_min_usd_monthly(filters)
+
+    for cand in scored_candidates:
+        cand["salary_info"] = estimate_dynamic_salary(
+            role=cand["role"],
+            family=cand["family"],
+            seniority_tier=seniority_tier,
+            filters=filters,
+            skill_overlap_ratio=cand["overlap_ratio"],
+            cv_years=cv_years,
+        )
+
+    salary_filter_relaxed = False
+    if target_salary_min is not None:
+        salary_matched = [c for c in scored_candidates if c["salary_info"]["matchesTargetSalary"]]
+        if salary_matched:
+            scored_candidates = salary_matched
+        else:
+            salary_filter_relaxed = True
+
+    top_candidates = scored_candidates[:3]
 
     has_high_cgpa, academic_note = detect_academic_standing(cv)
     edu_items = cv.get_education_items()
@@ -776,8 +842,17 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
     inst_label = primary_edu.institution if primary_edu and primary_edu.institution else "accredited institution"
     grade_label = primary_edu.grade if primary_edu and primary_edu.grade else ""
 
-    clean = cv.to_clean_text()
-    location_str = f"{filters.city}, {filters.country}".strip(", ") or "Global"
+    clean_city = "" if (filters.city or "").strip().lower() in {"", "all cities", "all"} else (filters.city or "").strip()
+    clean_state = "" if (filters.state or "").strip().lower() in {"", "all states / divisions", "all states", "all"} else (filters.state or "").strip()
+    clean_country = "" if (filters.country or "").strip().lower() in {"", "worldwide (remote)", "global"} else (filters.country or "").strip()
+    if (filters.region or "").strip().lower() == "global / anywhere (remote)" or not clean_country:
+        location_str = "Global / Anywhere (Remote)"
+    else:
+        location_str = ", ".join(p for p in (clean_city, clean_state, clean_country) if p) or "Global"
+
+    work_mode_label = (filters.workMode or filters.jobType or "All").strip()
+    emp_label = (filters.employmentType or filters.employment or "All").strip()
+    work_auth_label = (filters.workAuth or "Any").strip()
 
     paths: List[CareerPathItem] = []
     for rank_idx, cand in enumerate(top_candidates):
@@ -790,7 +865,8 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
         match_score = prob_pct
 
         track_cat = _assign_track_category(role, family, rank_idx)
-        salary_range = _compute_regional_salary(role, family, seniority_tier, filters)
+        salary_info = cand["salary_info"]
+        salary_range = salary_info["salaryRange"]
         demand_level = _compute_demand_level(prob, family, track_cat)
 
         top_matched_str = ", ".join(cand["matched"][:3]) if cand["matched"] else "core CV competencies"
@@ -813,6 +889,8 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
                 trackCategory=track_cat,
                 matchScore=match_score,
                 salaryRange=salary_range,
+                salaryMatchesFilter=bool(salary_info["matchesTargetSalary"]),
+                salaryFilterNote=str(salary_info["salaryFilterNote"] or ""),
                 demandLevel=demand_level,
                 reasoning=reasoning,
                 matchedSkills=cand["matched"],
@@ -835,10 +913,25 @@ def _predict_sync(cv: CVProfile, filters: JobFilters) -> CareerPredictResponse:
         f"from {inst_label} and verified proficiency in {pretty_top_skills}."
     )
 
+    filter_tags = [
+        seniority_label,
+        f"{requested_industry} sector" if requested_industry != "All" else "All sectors",
+        f"{work_mode_label} mode" if work_mode_label != "All" else None,
+        f"{emp_label}" if emp_label != "All" else None,
+        work_auth_label if work_auth_label != "Any" else None,
+    ]
+    active_filter_desc = ", ".join(t for t in filter_tags if t)
+
+    salary_threshold_note = (
+        f" Note: Selected target salary ({filters.salary}) exceeds local market upper bounds for top matches."
+        if salary_filter_relaxed
+        else ""
+    )
+
     market_insight = (
-        f"Regional benchmark for {location_str} ({seniority_label}, {requested_industry} filter): "
-        f"strongest statistical alignment lies in {top_family} roles led by {top_role} ({paths[0].salaryRange}). "
-        f"Results generated 100% locally via zero-API custom ML inference."
+        f"Regional benchmark for {location_str} ({active_filter_desc}): "
+        f"strongest statistical alignment lies in {top_family} roles led by {top_role} ({paths[0].salaryRange})."
+        f"{salary_threshold_note} Results generated 100% locally via zero-API custom ML inference."
     )
 
     return CareerPredictResponse(

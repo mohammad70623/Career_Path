@@ -310,15 +310,20 @@ class JobFilters(BaseModel):
     model_config = ConfigDict(extra="ignore")
     region: str = Field(default="Asia", description="Global continent or region (Asia, Europe, North America, etc.)")
     country: str = Field(default="Bangladesh", description="Target country")
+    countryIndeed: str = Field(default="", description="jobspy-compatible country_indeed value")
     state: str = Field(default="", description="State, province, or division")
     city: str = Field(default="", description="Target metropolitan city")
     jobType: str = Field(default="All", description="Work mode: All, Remote, On-site, Hybrid")
+    workMode: str = Field(default="", description="Optional alias for work mode")
     employment: str = Field(default="All", description="Employment type: All, Full-time, Part-time, Contract, Internship")
+    employmentType: str = Field(default="", description="Optional alias for employment type")
     experience: str = Field(default="All", description="Seniority level: All, Entry, Mid, Senior, Lead / Principal")
     seniority: str = Field(default="", description="Optional seniority filter alias")
     industry: str = Field(default="All", description="Target industry sector")
     salary: str = Field(default="Any Salary", description="Desired salary range")
+    salaryMin: Optional[int] = Field(default=None, description="Optional minimum monthly salary in USD equivalent")
     workAuth: str = Field(default="Any", description="Work authorization or visa requirement")
+    visaSponsorship: Optional[bool] = Field(default=None, description="Optional visa sponsorship flag")
 
 class CareerPredictRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -332,6 +337,8 @@ class CareerPathItem(BaseModel):
     trackCategory: str = Field(default="Core Domain Role", description="Career track category: 'Core Domain Role', 'Academic & Research Track', 'AI / Data & Specialization', 'Adjacent & Interdisciplinary', 'Management & Strategy'")
     matchScore: Union[float, int] = Field(default=85.0, description="Exact ML probability percentage (0-100) from predict_proba")
     salaryRange: str = Field(default="", description="Realistic market salary range in target country/region")
+    salaryMatchesFilter: bool = Field(default=True, description="True if estimated compensation satisfies TARGET SALARY filter")
+    salaryFilterNote: str = Field(default="", description="Notice when estimated compensation falls below selected target salary")
     demandLevel: str = Field(default="High Demand", description="Market hiring demand level, e.g. High Demand, Rapid Growth, Steady")
     reasoning: str = Field(default="", description="Explanation citing degree, CGPA/grades, skills, projects, or experience from CV")
     matchedSkills: List[str] = Field(default_factory=list, description="Candidate skills already aligned with this path")
@@ -494,7 +501,10 @@ class LiveJobItem(BaseModel):
     sourcePlatform: Optional[str] = Field(default="Company Career Portal", description="Classified source platform e.g. Company Career Portal, LinkedIn, Bdjobs, Indeed, Social Media Post")
     domainHostname: Optional[str] = Field(default="", description="Clean verified domain name e.g. careers.bkash.com, linkedin.com, bdjobs.com")
     applyUrl: Optional[str] = Field(default="", description="Direct application link")
-    cvMatchScore: Optional[Union[float, int]] = Field(default=85, description="Candidate CV match percentage (0-100)")
+    cvMatchScore: Optional[Union[float, int]] = Field(default=None, description="Dynamically computed CV match percentage (35-98), or None if no CV loaded")
+    matchScore: Optional[int] = Field(default=None, description="Alias for cvMatchScore")
+    matchedSkills: List[str] = Field(default_factory=list, description="CV skills matched in this job circular")
+    missingSkills: List[str] = Field(default_factory=list, description="Job requirements missing from candidate CV")
     fraudProbability: Optional[Union[float, int]] = Field(default=5, description="Scam probability score (0-100)")
     safetyStatus: Optional[str] = Field(default="Verified Safe", description="'Verified Safe', 'Caution / Unverified', or 'High Scam Risk'")
     modelSource: Optional[str] = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
@@ -514,8 +524,10 @@ class LiveJobItem(BaseModel):
                     data[field] = ""
             if data.get("riskSignals") is None:
                 data["riskSignals"] = []
-            if data.get("cvMatchScore") is None:
-                data["cvMatchScore"] = 85
+            if data.get("matchedSkills") is None:
+                data["matchedSkills"] = []
+            if data.get("missingSkills") is None:
+                data["missingSkills"] = []
             if data.get("fraudProbability") is None:
                 data["fraudProbability"] = 5
         return data
@@ -533,6 +545,8 @@ class LiveJobsSearchResponse(BaseModel):
     verifiedSafeCount: int = Field(default=0, description="Count of verified safe listings")
     flaggedCount: int = Field(default=0, description="Count of caution or scam listings")
     queryUsed: str = Field(default="", description="Exact search query used for live web crawl")
+    appliedLocation: str = Field(default="", description="Strict geographic location string applied")
+    countryIndeed: str = Field(default="", description="Mapped jobspy country_indeed parameter")
     modelSource: str = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name")
 
 class RawExtractedJob(BaseModel):
@@ -549,7 +563,7 @@ class RawExtractedJob(BaseModel):
     domainHostname: str = Field(default="", description="Clean domain name of the job listing source")
     applyUrl: str = Field(default="", description="Direct link or corporate portal URL")
     description: str = Field(default="", description="Comprehensive job description including role overview, core responsibilities, qualifications, and tech stack")
-    cvMatchScore: int = Field(default=88, description="Relevance and qualification match with candidate CV (0-100)")
+    cvMatchScore: Optional[int] = Field(default=None, description="Optional raw relevance score (overridden by dynamic job matcher)")
 
 class RawExtractedJobsList(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -739,7 +753,14 @@ class ResetPasswordRequest(BaseModel):
 
 class UserCvSaveRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    profile: Dict[str, Any]
+    profile: Optional[Dict[str, Any]] = None
+    cv_data: Optional[Dict[str, Any]] = None
+    raw_text: Optional[str] = None
+    original_filename: Optional[str] = None
+    source_mode: Optional[str] = None
+    target_region: Optional[str] = None
+    target_sector: Optional[str] = None
+    latest_analysis: Optional[Dict[str, Any]] = None
     cvPdfBase64: Optional[str] = None
     cvFileName: Optional[str] = None
 

@@ -9,36 +9,36 @@ import {
   FolderGit2,
   Globe,
   Sparkles,
-  Layers,
-  CheckCircle2
+  Layers
 } from 'lucide-react';
 
 /**
  * CVPreview Component:
- * - Mode 1 (Uploaded Doc View): Untouched embedded PDF viewer or verbatim DOCX text extractor.
- * - Mode 2 (A4 Template View): Pixel-perfect editorial A4 paper sheet reflecting all live form inputs
- *   including dynamic multi-entry Work Experience and Key Projects.
+ * - Mode 1 (Uploaded Doc View): Original uploaded PDF/DOCX reference viewer when requested.
+ * - Mode 2 (Live Preview): Clean A4 resume sheet rendering directly from the single source of truth `cvData`.
  */
 export const CVPreview = ({
   uploadedFile,
+  cvData,
   formValues = {},
   previewView = 'template',
   setPreviewView
 }) => {
-  const isUploadedDocView = previewView === 'uploaded' && uploadedFile;
+  const activeCv = cvData || formValues || {};
+  const isUploadedDocView = previewView === 'uploaded' && uploadedFile && uploadedFile.url;
 
   // Process skills pills
-  const previewSkills = typeof formValues.skills === 'string'
-    ? formValues.skills.split(',').map((s) => s.trim()).filter(Boolean)
-    : Array.isArray(formValues.skills)
-    ? formValues.skills.map((s) => (typeof s === 'string' ? s.trim() : s)).filter(Boolean)
+  const previewSkills = typeof activeCv.skills === 'string'
+    ? activeCv.skills.split(',').map((s) => s.trim()).filter(Boolean)
+    : Array.isArray(activeCv.skills)
+    ? activeCv.skills.map((s) => (typeof s === 'string' ? s.trim() : s)).filter(Boolean)
     : [];
 
   // Normalize Work Experience list for template rendering
-  const normalizedExperience = Array.isArray(formValues.experience)
-    ? formValues.experience.filter((exp) => exp && (exp.role || exp.company || exp.description))
-    : typeof formValues.experience === 'string' && formValues.experience.trim()
-    ? formValues.experience.trim().split(/\n\s*\n+/).filter(Boolean).map((block, idx) => {
+  const normalizedExperience = Array.isArray(activeCv.experience)
+    ? activeCv.experience.filter((exp) => exp && (exp.role || exp.company || exp.description))
+    : typeof activeCv.experience === 'string' && activeCv.experience.trim()
+    ? activeCv.experience.trim().split(/\n\s*\n+/).filter(Boolean).map((block, idx) => {
         const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
         const header = lines[0] || '';
         const parts = header.split('|').map((p) => p.trim());
@@ -54,10 +54,10 @@ export const CVPreview = ({
     : [];
 
   // Normalize Key Projects list for template rendering
-  const normalizedProjects = Array.isArray(formValues.projects)
-    ? formValues.projects.filter((p) => p && (p.title || p.description))
-    : typeof formValues.projects === 'string' && formValues.projects.trim()
-    ? formValues.projects.trim().split(/\n\s*\n+/).filter(Boolean).map((block, idx) => {
+  const normalizedProjects = Array.isArray(activeCv.projects)
+    ? activeCv.projects.filter((p) => p && (p.title || p.description))
+    : typeof activeCv.projects === 'string' && activeCv.projects.trim()
+    ? activeCv.projects.trim().split(/\n\s*\n+/).filter(Boolean).map((block, idx) => {
         const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
         const header = lines[0] || '';
         const parts = header.split('|').map((p) => p.trim());
@@ -85,15 +85,15 @@ export const CVPreview = ({
     : [];
 
   // Process multi-level education
-  const normalizedEducation = Array.isArray(formValues.education)
-    ? formValues.education.filter((e) => e && (e.level || e.institution || e.major))
+  const normalizedEducation = Array.isArray(activeCv.education)
+    ? activeCv.education.filter((e) => e && (e.level || e.institution || e.major))
     : [];
 
   // Process certifications
-  const previewCertifications = typeof formValues.certifications === 'string'
-    ? formValues.certifications
+  const previewCertifications = typeof activeCv.certifications === 'string'
+    ? activeCv.certifications
         .split('\n')
-        .map((c) => c.replace(/^[•\-\*]\s*/, '').trim())
+        .map((c) => c.replace(/^[•\-*]\s*/, '').trim())
         .filter(Boolean)
     : [];
 
@@ -124,7 +124,7 @@ export const CVPreview = ({
             className="btn btn-xs btn-outline border-base-300 text-primary hover:bg-base-200 gap-1.5 font-semibold self-start sm:self-auto shrink-0"
           >
             <Layers className="w-3.5 h-3.5 text-accent" />
-            <span>Switch to Editable A4 Template</span>
+            <span>Switch to Live Preview</span>
           </button>
         </div>
 
@@ -163,14 +163,14 @@ export const CVPreview = ({
   // VIEW MODE 2: Editable Pure-White A4 Resume Paper Sheet
   // =========================================================================
   return (
-    <div className="space-y-3">
-      {/* Banner when an uploaded file is active in background */}
-      {uploadedFile && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 bg-amber-50/80 border border-amber-200/90 rounded-xl text-xs text-amber-900 shadow-2xs">
+    <div className="space-y-3 print-shell-reset">
+      {/* Banner when an uploaded file is also attached */}
+      {uploadedFile && uploadedFile.url && (
+        <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 bg-amber-50/80 border border-amber-200/90 rounded-xl text-xs text-amber-900 shadow-2xs">
           <div className="flex items-center gap-2">
             <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
-              Viewing <strong>Editable A4 Template</strong> (fields synchronized from <em>{uploadedFile.name}</em>)
+              Viewing <strong>Live Preview</strong> (synced with <em>{uploadedFile.name}</em> &amp; editor)
             </span>
           </div>
 
@@ -180,7 +180,7 @@ export const CVPreview = ({
             className="btn btn-xs bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 gap-1.5 font-semibold self-start sm:self-auto shrink-0 shadow-2xs"
           >
             <FileText className="w-3 h-3 text-amber-700" />
-            <span>View Exact Uploaded File</span>
+            <span>View Original File</span>
           </button>
         </div>
       )}
@@ -188,46 +188,45 @@ export const CVPreview = ({
       {/* Crisp Pure-White A4 Resume Paper Container */}
       <div
         id="cv-printable-area"
-        className="bg-white border border-base-300 rounded-2xl p-8 shadow-sm text-gray-900 transition-all font-sans"
-        style={{ minHeight: '842px' }}
+        className="cv-print-sheet bg-white border border-base-300 rounded-2xl p-8 shadow-sm text-gray-900 transition-all font-sans min-h-[842px] print:min-h-0"
       >
         {/* Candidate Header: Name, Target Role, Contact & Links */}
         <div className="border-b border-gray-200 pb-5 mb-5 text-center sm:text-left">
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">
-            {formValues.fullName || 'Candidate Full Name'}
+            {activeCv.fullName || 'Your Full Name'}
           </h2>
           <p className="text-sm font-bold text-amber-700 tracking-wider uppercase mt-1">
-            {formValues.targetRole || 'Target Career Title'}
+            {activeCv.targetRole || 'Your Target Role'}
           </p>
 
           {/* Contact Coordinates */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600 mt-3 justify-center sm:justify-start">
-            {formValues.email && (
+            {activeCv.email && (
               <span className="flex items-center gap-1.5">
                 <Mail className="w-3 h-3 text-gray-400" />
-                <span>{formValues.email}</span>
+                <span>{activeCv.email}</span>
               </span>
             )}
-            {formValues.phone && (
+            {activeCv.phone && (
               <span className="flex items-center gap-1.5">
                 <Phone className="w-3 h-3 text-gray-400" />
-                <span>{formValues.phone}</span>
+                <span>{activeCv.phone}</span>
               </span>
             )}
-            {formValues.location && (
+            {activeCv.location && (
               <span className="flex items-center gap-1.5">
                 <MapPin className="w-3 h-3 text-gray-400" />
-                <span>{formValues.location}</span>
+                <span>{activeCv.location}</span>
               </span>
             )}
           </div>
 
           {/* Verification & Portfolio Links */}
-          {(formValues.linkedin || formValues.github || formValues.portfolio) && (
+          {(activeCv.linkedin || activeCv.github || activeCv.portfolio) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 mt-2 justify-center sm:justify-start pt-2 border-t border-gray-100">
-              {formValues.linkedin && (
+              {activeCv.linkedin && (
                 <a
-                  href={formValues.linkedin.startsWith('http') ? formValues.linkedin : `https://${formValues.linkedin}`}
+                  href={activeCv.linkedin.startsWith('http') ? activeCv.linkedin : `https://${activeCv.linkedin}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-1 hover:text-gray-900 underline underline-offset-2"
@@ -237,9 +236,9 @@ export const CVPreview = ({
                   <ExternalLink className="w-2.5 h-2.5" />
                 </a>
               )}
-              {formValues.github && (
+              {activeCv.github && (
                 <a
-                  href={formValues.github.startsWith('http') ? formValues.github : `https://${formValues.github}`}
+                  href={activeCv.github.startsWith('http') ? activeCv.github : `https://${activeCv.github}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-1 hover:text-gray-900 underline underline-offset-2"
@@ -249,9 +248,9 @@ export const CVPreview = ({
                   <ExternalLink className="w-2.5 h-2.5" />
                 </a>
               )}
-              {formValues.portfolio && (
+              {activeCv.portfolio && (
                 <a
-                  href={formValues.portfolio.startsWith('http') ? formValues.portfolio : `https://${formValues.portfolio}`}
+                  href={activeCv.portfolio.startsWith('http') ? activeCv.portfolio : `https://${activeCv.portfolio}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-1 hover:text-gray-900 underline underline-offset-2"
@@ -266,21 +265,21 @@ export const CVPreview = ({
         </div>
 
         {/* Section 1: Professional Summary */}
-        {formValues.summary && (
-          <div className="mb-5">
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
+        {activeCv.summary && (
+          <div className="mb-5 last:mb-0 cv-print-item">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
               Professional Summary
             </h3>
             <p className="text-xs text-gray-700 leading-relaxed text-justify">
-              {formValues.summary}
+              {activeCv.summary}
             </p>
           </div>
         )}
 
         {/* Section 2: Core Technical Skills */}
         {previewSkills.length > 0 && (
-          <div className="mb-5">
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
+          <div className="mb-5 last:mb-0 cv-print-item">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
               Technical & Methodological Competencies
             </h3>
             <div className="flex flex-wrap gap-1.5">
@@ -298,19 +297,19 @@ export const CVPreview = ({
 
         {/* Section 3: Work Experience (Dynamic Multi-Entry Cards) */}
         {normalizedExperience.length > 0 && (
-          <div className="mb-5">
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
+          <div className="mb-5 last:mb-0">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
               Professional Experience
             </h3>
             <div className="space-y-4">
               {normalizedExperience.map((exp, idx) => {
                 const bullets = (exp.description || '')
                   .split('\n')
-                  .map((b) => b.replace(/^[•\-\*]\s*/, '').trim())
+                  .map((b) => b.replace(/^[•\-*]\s*/, '').trim())
                   .filter(Boolean);
 
                 return (
-                  <div key={exp.id || idx} className="space-y-1">
+                  <div key={exp.id || idx} className="space-y-1 cv-print-item">
                     <div className="flex flex-col sm:flex-row sm:items-baseline justify-between text-xs">
                       <span className="font-bold text-gray-900">
                         {exp.role || 'Position'}{' '}
@@ -341,19 +340,19 @@ export const CVPreview = ({
 
         {/* Section 4: Key Projects (Dynamic Multi-Entry Cards) */}
         {normalizedProjects.length > 0 && (
-          <div className="mb-5">
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
+          <div className="mb-5 last:mb-0">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
               Key Projects & Systems
             </h3>
             <div className="space-y-3.5">
               {normalizedProjects.map((proj, idx) => {
                 const bullets = (proj.description || '')
                   .split('\n')
-                  .map((b) => b.replace(/^[•\-\*]\s*/, '').trim())
+                  .map((b) => b.replace(/^[•\-*]\s*/, '').trim())
                   .filter(Boolean);
 
                 return (
-                  <div key={proj.id || idx} className="space-y-1">
+                  <div key={proj.id || idx} className="space-y-1 cv-print-item">
                     <div className="flex flex-col sm:flex-row sm:items-baseline justify-between text-xs gap-1">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-gray-900">{proj.title || 'Project'}</span>
@@ -395,15 +394,15 @@ export const CVPreview = ({
 
         {/* Section 5: Multi-Level Education & Academic Credentials */}
         {normalizedEducation.length > 0 && (
-          <div className="mb-5">
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
+          <div className="mb-5 last:mb-0">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2.5">
               Education & Academic Credentials
             </h3>
             <div className="space-y-2.5">
               {normalizedEducation.map((edu, idx) => (
                 <div
                   key={edu.id || idx}
-                  className="text-xs pb-2 border-b border-gray-100 last:border-b-0 last:pb-0"
+                  className="cv-print-item text-xs pb-2 border-b border-gray-100 last:border-b-0 last:pb-0"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
                     <span className="font-bold text-gray-900">
@@ -431,8 +430,8 @@ export const CVPreview = ({
 
         {/* Section 6: Certifications & Honors */}
         {previewCertifications.length > 0 && (
-          <div>
-            <h3 className="text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
+          <div className="last:mb-0 cv-print-item">
+            <h3 className="cv-print-section-heading text-xs font-bold text-gray-900 uppercase tracking-widest border-b border-gray-200 pb-1 mb-2">
               Certifications & Honors
             </h3>
             <ul className="list-disc list-outside ml-4 space-y-1 text-xs text-gray-700">

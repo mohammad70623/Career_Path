@@ -23,9 +23,10 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../../context/CareerContext';
+import { getMatchBadgeMeta, hasMeaningfulCvData } from '../../services/api';
 
 export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
-  const { saveJobToApplications, isJobSaved } = useCareer();
+  const { cvData, saveJobToApplications, isJobSaved } = useCareer();
   const [showScamWarning, setShowScamWarning] = useState(false);
 
   // Close on Escape key press
@@ -71,6 +72,9 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
   const fraudProb = job.fraudProbability !== undefined ? job.fraudProbability : (isSafe ? 5 : 85);
   const trustRating = Math.max(0, 100 - fraudProb);
   const alreadySaved = isJobSaved ? isJobSaved(job.id) : false;
+  const matchBadge = getMatchBadgeMeta(job.cvMatchScore, hasMeaningfulCvData(cvData));
+  const matchedSkills = Array.isArray(job.matchedSkills) ? job.matchedSkills : [];
+  const missingSkills = Array.isArray(job.missingSkills) ? job.missingSkills : [];
 
   const handleSaveClick = () => {
     if (!saveJobToApplications) return;
@@ -160,9 +164,9 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-gray-900 text-white shadow-2xs">
-                <Sparkles className="w-3 h-3 text-emerald-400" />
-                {job.cvMatchScore || 90}% CV Match
+              <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold ${matchBadge.className}`}>
+                <Sparkles className={`w-3 h-3 ${matchBadge.iconClass}`} />
+                {matchBadge.text}
               </span>
 
               <button
@@ -388,6 +392,38 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
               </span>
             </div>
           </div>
+
+          {/* Matched & Missing CV Skills Breakdown */}
+          {(matchedSkills.length > 0 || missingSkills.length > 0) && (
+            <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-gray-800 uppercase tracking-wider">
+                  CV Fit Breakdown ({matchBadge.tier})
+                </span>
+                <span className="text-[11px] font-semibold text-gray-500">
+                  {matchedSkills.length} matched &bull; {missingSkills.length} gap(s)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {matchedSkills.map((sk) => (
+                  <span
+                    key={`modal-m-${sk}`}
+                    className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  >
+                    ✓ {sk}
+                  </span>
+                ))}
+                {missingSkills.map((sk) => (
+                  <span
+                    key={`modal-g-${sk}`}
+                    className="px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200"
+                  >
+                    +{sk} (Missing)
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Complete Untruncated Job Post Content */}
           <div className="space-y-2.5">

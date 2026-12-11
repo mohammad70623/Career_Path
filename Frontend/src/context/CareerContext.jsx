@@ -1,10 +1,13 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import {
-  GLOBAL_LOCATIONS,
-  getCountriesForRegion,
-  getStatesForCountry,
-  getCitiesForState,
+  ALL_CITIES_OPTION,
+  ALL_REGIONS_OPTION,
+  ALL_STATES_OPTION,
+  GLOBAL_REMOTE_COUNTRY,
+  GLOBAL_REMOTE_REGION,
+  getCountryIndeed,
+  getCountryMeta,
   getDefaultGeoForRegion
 } from '../data/globalLocations';
 import { useAuth } from './AuthContext';
@@ -37,51 +40,11 @@ export const UNIVERSAL_SECTORS = [
 ];
 
 /**
- * Structured Baseline Work Experience Array
+ * Blank Starter Work Experience / Projects Arrays (No hardcoded demo resumes)
  */
-export const initialExperience = [
-  {
-    id: 'exp-1',
-    role: 'Lead Machine Learning Engineer',
-    company: 'NeuralFin Intelligence Labs',
-    duration: '2023 - Present',
-    location: 'Dhaka, Bangladesh',
-    description: `• Architected end-to-end real-time fraud risk classification platform processing 150,000+ daily financial events at sub-40ms P99 latency.
-• Engineered generative synthetic anomaly pipelines utilizing contrastive loss, accelerating rare-fraud recall from 76% to 95.4%.
-• Spearheaded Triton inference optimizations on Kubernetes auto-scaling clusters, achieving 34% reduction in GPU infrastructure costs.`
-  },
-  {
-    id: 'exp-2',
-    role: 'Senior AI & Data Systems Engineer',
-    company: 'Quantum Analytics Asia',
-    duration: '2021 - 2023',
-    location: 'Dhaka, Bangladesh',
-    description: `• Deployed domain-adapted conversational AI copilot and recommendation systems, enhancing client user engagement by 48%.
-• Implemented automated model observability, data drift alerts, and CI/CD validation gates in PyTorch, reducing deployment downtime by 40%.`
-  }
-];
+export const initialExperience = [];
 
-/**
- * Structured Baseline Key Projects Array
- */
-export const initialProjects = [
-  {
-    id: 'proj-1',
-    title: 'GuardianML — Real-Time Transaction Anomaly Detector',
-    techStack: 'PyTorch, FastAPI, Redis, Kafka, Docker',
-    link: 'https://github.com/mohammad-alamin/guardian-ml',
-    description: `• Engineered an event-driven anomaly detector processing streaming fintech transaction logs with 99.4% precision.
-• Built explainable AI dashboards using SHAP & LIME to provide audit-ready justifications for flagged transactions.`
-  },
-  {
-    id: 'proj-2',
-    title: 'NextGen Job Scraper & Scam Verifier',
-    techStack: 'Python, BeautifulSoup, Tavily API, OpenAI GPT-4o, React',
-    link: 'https://github.com/mohammad-alamin/job-verifier',
-    description: `• Created an autonomous multi-source job intelligence crawler cross-referencing ghost postings against national company registries.
-• Reduced applicant exposure to fraudulent recruitment operations by over 85% across South Asian job portals.`
-  }
-];
+export const initialProjects = [];
 
 /**
  * Formats an array of structured experience objects into standard resume text blocks
@@ -168,54 +131,27 @@ export const parseProjectsFromString = (text) => {
 };
 
 /**
- * Professional Baseline CV Data Schema with Multi-Level Education Support
+ * Clean starter CV template — pre-fills only the authenticated user's name & email when provided.
  */
-export const initialCvData = {
-  fullName: 'Mohammad Al-Amin',
-  targetRole: 'Senior AI / Machine Learning Engineer',
-  email: 'mohammad.alamin.ai@example.com',
-  phone: '+880 1712 345678',
-  location: 'Dhaka, Bangladesh',
-  linkedin: 'https://linkedin.com/in/mohammad-alamin-ai',
-  github: 'https://github.com/mohammad-alamin',
-  portfolio: 'https://alamin-ai.dev',
-  summary:
-    'Results-driven Machine Learning Engineer with 3+ years of experience designing, fine-tuning, and deploying high-throughput neural architectures, real-time fraud detection systems, and LLM-powered enterprise workflows. Proficient in PyTorch, distributed training, FastAPI microservices, and end-to-end MLOps pipelines.',
-  skills:
-    'Python, PyTorch, TensorFlow, FastAPI, Scikit-Learn, Hugging Face Transformers, Docker, Kubernetes, AWS SageMaker, PostgreSQL, LangChain, Vector DBs (Qdrant)',
-  experience: initialExperience,
-  projects: initialProjects,
-  education: [
-    {
-      id: 'edu-1',
-      level: "B.Sc. / Bachelor's (Honours)",
-      major: 'Computer Science and Engineering',
-      institution: 'Leading University',
-      year: '2020 - 2024',
-      grade: 'CGPA: 3.88 / 4.00'
-    },
-    {
-      id: 'edu-2',
-      level: 'HSC / Alim / Equivalent',
-      major: 'Science',
-      institution: 'Sylhet Govt. College',
-      year: '2019',
-      grade: 'GPA: 5.00 / 5.00'
-    },
-    {
-      id: 'edu-3',
-      level: 'SSC / Dakhil / Equivalent',
-      major: 'Science',
-      institution: 'Sylhet Govt. Pilot High School',
-      year: '2017',
-      grade: 'GPA: 5.00 / 5.00'
-    }
-  ],
-  certifications: `AWS Certified Machine Learning – Specialty (2024)
-DeepLearning.AI — Deep Learning & Generative AI Specialization (2023)
-Stanford Online — Machine Learning Systems Engineering (2023)`,
+export const createEmptyCvTemplate = (user = null) => ({
+  fullName: user?.fullName || '',
+  targetRole: '',
+  email: user?.email || '',
+  phone: '',
+  location: '',
+  linkedin: '',
+  github: '',
+  portfolio: '',
+  summary: '',
+  skills: '',
+  experience: [],
+  projects: [],
+  education: [],
+  certifications: '',
   rawText: ''
-};
+});
+
+export const initialCvData = createEmptyCvTemplate();
 
 /**
  * 10-Point Enterprise Job Filter Baseline
@@ -223,6 +159,7 @@ Stanford Online — Machine Learning Systems Engineering (2023)`,
 export const initialJobFilters = {
   region: 'Asia',
   country: 'Bangladesh',
+  countryIndeed: 'Bangladesh',
   state: 'Dhaka Division',
   city: 'Dhaka',
   jobType: 'All',
@@ -263,10 +200,15 @@ export const CareerProvider = ({ children }) => {
   const { user, isAuthenticated } = useAuth();
   const hasUserEditedCvRef = useRef(false);
   const lastSyncedUserIdRef = useRef(null);
+  const cvSaveTimerRef = useRef(null);
+  const skipNextAutoSaveRef = useRef(false);
 
   // Shared app states
-  const [cvData, setCvData] = useState(initialCvData);
+  const [cvData, setCvData] = useState(() => createEmptyCvTemplate(user));
   const [uploadedFile, setUploadedFile] = useState(null); // { name: string, type: string, url: string, rawText: string } | null
+  const [hasSavedCv, setHasSavedCv] = useState(false);
+  const [isCvHydrating, setIsCvHydrating] = useState(() => Boolean(isAuthenticated));
+  const [cvSyncState, setCvSyncState] = useState({ status: 'idle', updatedAt: null });
   const [careerTrajectories, setCareerTrajectories] = useState(null);
   const [jobFilters, setJobFilters] = useState(initialJobFilters);
   const [selectedJob, setSelectedJob] = useState(null);
@@ -386,12 +328,22 @@ export const CareerProvider = ({ children }) => {
     invalidateCvCaches(cvData, file);
   };
 
-  // Wrapped updater for cvData that triggers cache invalidation
-  const handleSetCvData = (updater) => {
-    hasUserEditedCvRef.current = true;
+  // Wrapped updater for cvData that optionally skips cache invalidation when desired
+  const handleSetCvData = (updater, options = {}) => {
+    const { markDirty = true, invalidateCaches = true } = options;
+    if (markDirty) {
+      hasUserEditedCvRef.current = true;
+    } else {
+      skipNextAutoSaveRef.current = true;
+    }
     setCvData((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      invalidateCvCaches(next, uploadedFile);
+      if (invalidateCaches) {
+        invalidateCvCaches(next, uploadedFile);
+      } else {
+        setCvHash(computeCvFingerprint(next, uploadedFile));
+        setCvVersion(Date.now());
+      }
       return next;
     });
   };
@@ -570,39 +522,85 @@ export const CareerProvider = ({ children }) => {
     invalidateCvCaches();
   };
 
-  // One-click apply solution directly to CV section (summary, experience, projects, skills)
+  // Explicit cloud save helper for immediate persistence after AI Apply/Enhance/Save clicks
+  const saveCvToCloud = async (overrideCv = null, options = {}) => {
+    if (!isAuthenticated || !user?.id) return null;
+    if (cvSaveTimerRef.current) {
+      clearTimeout(cvSaveTimerRef.current);
+      cvSaveTimerRef.current = null;
+    }
+
+    const targetCv = overrideCv || cvData;
+    const pdfToSend = options.cvPdfBase64 !== undefined ? options.cvPdfBase64 : cvPdfBase64;
+    const fileNameToSend = options.cvFileName !== undefined ? options.cvFileName : (cvPdfName || uploadedFile?.name || '');
+    const rawTextToSend = options.rawText !== undefined ? options.rawText : (targetCv?.rawText || uploadedFile?.rawText || '');
+
+    setCvSyncState((prev) => ({ ...prev, status: 'saving' }));
+    try {
+      const res = await saveUserCv({
+        profile: targetCv,
+        cvPdfBase64: pdfToSend,
+        cvFileName: fileNameToSend,
+        originalFilename: fileNameToSend,
+        rawText: rawTextToSend,
+        sourceMode: options.sourceMode || (uploadedFile ? 'upload' : 'manual'),
+        targetRegion: jobFilters?.region,
+        targetSector,
+        latestAnalysis: options.latestAnalysis !== undefined ? options.latestAnalysis : cvAnalysis
+      });
+      hasUserEditedCvRef.current = false;
+      setHasSavedCv(true);
+      const updatedAt = res?.updatedAt || res?.updated_at || new Date().toISOString();
+      setCvSyncState({ status: 'saved', updatedAt });
+      return res;
+    } catch (err) {
+      console.warn('[CareerContext] Cloud save error:', err?.message);
+      setCvSyncState((prev) => ({ ...prev, status: 'error' }));
+      return null;
+    }
+  };
+
+  // One-click apply solution directly to CV section (summary, experience, projects, skills) + immediate save
   const applyCvSolution = ({ section, replacementText }) => {
     if (!section || replacementText === undefined) return;
     hasUserEditedCvRef.current = true;
+    let nextCvSnapshot = null;
     setCvData((prev) => {
+      let next;
       if (section === 'experience') {
         const parsed = parseExperienceFromString(replacementText);
-        return {
+        next = {
           ...prev,
           experience: parsed.length > 0 ? parsed : prev.experience
         };
-      }
-      if (section === 'projects') {
+      } else if (section === 'projects') {
         const parsed = parseProjectsFromString(replacementText);
-        return {
+        next = {
           ...prev,
           projects: parsed.length > 0 ? parsed : prev.projects
         };
+      } else {
+        next = {
+          ...prev,
+          [section]: replacementText
+        };
       }
-      return {
-        ...prev,
-        [section]: replacementText
-      };
+      nextCvSnapshot = next;
+      return next;
     });
-    invalidateCvCaches();
+    invalidateCvCaches(nextCvSnapshot || cvData, uploadedFile);
+    if (nextCvSnapshot && isAuthenticated && user?.id) {
+      saveCvToCloud(nextCvSnapshot);
+    }
   };
 
-  // Add missing critical skill directly to CV skills list
+  // Add missing critical skill directly to CV skills list + persist
   const addSkillToCv = (newSkill) => {
     if (!newSkill || typeof newSkill !== 'string') return;
     const trimmed = newSkill.trim();
     if (!trimmed) return;
     hasUserEditedCvRef.current = true;
+    let nextCvSnapshot = null;
 
     setCvData((prev) => {
       const currentSkills = typeof prev.skills === 'string'
@@ -618,12 +616,16 @@ export const CareerProvider = ({ children }) => {
       if (alreadyExists) return prev;
 
       const updatedSkills = [...currentSkills, trimmed].join(', ');
-      return {
+      nextCvSnapshot = {
         ...prev,
         skills: updatedSkills
       };
+      return nextCvSnapshot;
     });
-    invalidateCvCaches();
+    invalidateCvCaches(nextCvSnapshot || cvData, uploadedFile);
+    if (nextCvSnapshot && isAuthenticated && user?.id) {
+      saveCvToCloud(nextCvSnapshot);
+    }
   };
 
   // Skill Gap & Interactive Learning Roadmap States
@@ -706,54 +708,210 @@ export const CareerProvider = ({ children }) => {
   };
 
   const resetCvData = () => {
+    const cleanTemplate = createEmptyCvTemplate(user);
     hasUserEditedCvRef.current = true;
-    setCvData(initialCvData);
+    setCvData(cleanTemplate);
     setUploadedFile(null);
     setUploadedCvPdf('', '');
     setCvAnalysis(null);
     setCareerTrajectories(null);
+    setHasSavedCv(false);
     setCvVersion(Date.now());
   };
 
-  // Sync CV and Job Applications from Neon PostgreSQL upon authentication
+  // Fetch & hydrate saved CV from PostgreSQL on login/mount
+  const refreshSavedCv = async () => {
+    if (!isAuthenticated || !user?.id) return null;
+    setIsCvHydrating(true);
+    setCvSyncState((prev) => ({ ...prev, status: 'loading' }));
+
+    try {
+      const cvRes = await fetchUserCv();
+      const hasPersisted = Boolean(
+        cvRes?.has_saved_cv || (cvRes?.hasProfile && (cvRes?.cv_data || cvRes?.profile))
+      );
+      const dbProfile = cvRes?.cv_data || cvRes?.profile;
+
+      if (hasPersisted && dbProfile) {
+        const hydratedCv = {
+          ...createEmptyCvTemplate(user),
+          ...dbProfile,
+          rawText: cvRes?.raw_text || dbProfile?.rawText || ''
+        };
+        hasUserEditedCvRef.current = false;
+        skipNextAutoSaveRef.current = true;
+        setCvData(hydratedCv);
+
+        const dbPdf = cvRes?.cvPdfBase64 || '';
+        const dbFileName = cvRes?.original_filename || cvRes?.cvFileName || '';
+        setCvPdfBase64(dbPdf);
+        setCvPdfName(dbFileName);
+        persistCvPdfLocally(dbPdf, dbFileName);
+
+        if (dbFileName || dbPdf) {
+          setUploadedFile({
+            name: dbFileName || 'Uploaded_CV.pdf',
+            type: dbFileName.toLowerCase().endsWith('.docx')
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              : 'application/pdf',
+            url: dbPdf.startsWith('data:') ? dbPdf : '',
+            rawText: hydratedCv.rawText || ''
+          });
+        } else {
+          setUploadedFile(null);
+        }
+
+        if (cvRes?.latest_analysis) {
+          setCvAnalysis(cvRes.latest_analysis);
+        }
+
+        setHasSavedCv(true);
+        setCvSyncState({
+          status: 'saved',
+          updatedAt: cvRes?.updatedAt || cvRes?.updated_at || null
+        });
+        setCvHash(computeCvFingerprint(hydratedCv, null));
+        setCvVersion(Date.now());
+        return hydratedCv;
+      }
+
+      const starterCv = createEmptyCvTemplate(user);
+      hasUserEditedCvRef.current = false;
+      skipNextAutoSaveRef.current = true;
+      setCvData(starterCv);
+      setUploadedFile(null);
+      setCvPdfBase64('');
+      setCvPdfName('');
+      persistCvPdfLocally('', '');
+      setCvAnalysis(null);
+      setHasSavedCv(false);
+      setCvSyncState({ status: 'idle', updatedAt: null });
+      setCvHash(computeCvFingerprint(starterCv, null));
+      setCvVersion(Date.now());
+      return starterCv;
+    } catch (err) {
+      console.warn('[CareerContext] Failed to hydrate CV from PostgreSQL:', err?.message);
+      setCvSyncState((prev) => ({ ...prev, status: 'error' }));
+      return null;
+    } finally {
+      setIsCvHydrating(false);
+    }
+  };
+
+  // Sync CV and Job Applications from PostgreSQL upon authentication (and reset cleanly on logout)
   useEffect(() => {
     if (!isAuthenticated || !user?.id) {
+      if (cvSaveTimerRef.current) {
+        clearTimeout(cvSaveTimerRef.current);
+        cvSaveTimerRef.current = null;
+      }
       lastSyncedUserIdRef.current = null;
+      hasUserEditedCvRef.current = false;
+      skipNextAutoSaveRef.current = true;
+      const blank = createEmptyCvTemplate(null);
+      setCvData(blank);
+      setUploadedFile(null);
+      setCvPdfBase64('');
+      setCvPdfName('');
+      persistCvPdfLocally('', '');
+      setCvAnalysis(null);
+      setCareerTrajectories(null);
+      setLiveJobs([]);
+      setApplications([]);
+      persistApplications([]);
+      setHasSavedCv(false);
+      setIsCvHydrating(false);
+      setCvSyncState({ status: 'idle', updatedAt: null });
+      setCvHash(computeCvFingerprint(blank, null));
       return;
     }
+
     if (lastSyncedUserIdRef.current === user.id) {
       return;
     }
     lastSyncedUserIdRef.current = user.id;
 
     let active = true;
+    setIsCvHydrating(true);
+    setCvSyncState({ status: 'loading', updatedAt: null });
+    // Clear any previous user's in-memory CV immediately while loading the signed-in account's CV
+    setCvData(createEmptyCvTemplate(user));
+    setUploadedFile(null);
+    setCvAnalysis(null);
+    setCareerTrajectories(null);
+    setLiveJobs([]);
+
     Promise.allSettled([fetchUserCv(), fetchUserApplications()]).then(([cvRes, appsRes]) => {
       if (!active) return;
 
-      if (cvRes.status === 'fulfilled' && cvRes.value?.hasProfile && cvRes.value?.profile) {
-        const dbProfile = cvRes.value.profile;
-        hasUserEditedCvRef.current = false;
-        setCvData(dbProfile);
-        const dbPdf = cvRes.value.cvPdfBase64 || '';
-        const dbFileName = cvRes.value.cvFileName || '';
-        setCvPdfBase64(dbPdf);
-        setCvPdfName(dbFileName);
-        persistCvPdfLocally(dbPdf, dbFileName);
-        setCvHash(computeCvFingerprint(dbProfile, null));
-        setCvVersion(Date.now());
-      } else if (cvRes.status === 'fulfilled' && !cvRes.value?.hasProfile) {
-        // Pre-fill new user profile name/email cleanly if still at sample defaults
-        setCvData((prev) => ({
-          ...prev,
-          fullName: user.fullName || prev.fullName,
-          email: user.email || prev.email
-        }));
+      if (cvRes.status === 'fulfilled') {
+        const val = cvRes.value;
+        const hasPersisted = Boolean(
+          val?.has_saved_cv || (val?.hasProfile && (val?.cv_data || val?.profile))
+        );
+        const dbProfile = val?.cv_data || val?.profile;
+
+        if (hasPersisted && dbProfile) {
+          const hydratedCv = {
+            ...createEmptyCvTemplate(user),
+            ...dbProfile,
+            rawText: val?.raw_text || dbProfile?.rawText || ''
+          };
+          hasUserEditedCvRef.current = false;
+          skipNextAutoSaveRef.current = true;
+          setCvData(hydratedCv);
+          const dbPdf = val?.cvPdfBase64 || '';
+          const dbFileName = val?.original_filename || val?.cvFileName || '';
+          setCvPdfBase64(dbPdf);
+          setCvPdfName(dbFileName);
+          persistCvPdfLocally(dbPdf, dbFileName);
+
+          if (dbFileName || dbPdf) {
+            setUploadedFile({
+              name: dbFileName || 'Uploaded_CV.pdf',
+              type: dbFileName.toLowerCase().endsWith('.docx')
+                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                : 'application/pdf',
+              url: dbPdf.startsWith('data:') ? dbPdf : '',
+              rawText: hydratedCv.rawText || ''
+            });
+          } else {
+            setUploadedFile(null);
+          }
+
+          if (val?.latest_analysis) {
+            setCvAnalysis(val.latest_analysis);
+          }
+
+          setHasSavedCv(true);
+          setCvSyncState({
+            status: 'saved',
+            updatedAt: val?.updatedAt || val?.updated_at || null
+          });
+          setCvHash(computeCvFingerprint(hydratedCv, null));
+          setCvVersion(Date.now());
+        } else {
+          const starterCv = createEmptyCvTemplate(user);
+          hasUserEditedCvRef.current = false;
+          skipNextAutoSaveRef.current = true;
+          setCvData(starterCv);
+          setUploadedFile(null);
+          setCvPdfBase64('');
+          setCvPdfName('');
+          persistCvPdfLocally('', '');
+          setHasSavedCv(false);
+          setCvSyncState({ status: 'idle', updatedAt: null });
+          setCvHash(computeCvFingerprint(starterCv, null));
+          setCvVersion(Date.now());
+        }
       }
 
       if (appsRes.status === 'fulfilled' && Array.isArray(appsRes.value?.applications)) {
         setApplications(appsRes.value.applications);
         persistApplications(appsRes.value.applications);
       }
+
+      setIsCvHydrating(false);
     });
 
     return () => {
@@ -761,58 +919,91 @@ export const CareerProvider = ({ children }) => {
     };
   }, [isAuthenticated, user?.id, user?.fullName, user?.email]);
 
-  // Debounced Neon PostgreSQL sync when user edits CV or uploads a new PDF
+  // Debounced PostgreSQL sync (~1.5s) whenever user edits CV or uploads a PDF
   useEffect(() => {
-    if (!isAuthenticated || !user?.id || !hasUserEditedCvRef.current) {
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
       return;
     }
-    const timer = setTimeout(() => {
-      saveUserCv({
-        profile: cvData,
-        cvPdfBase64,
-        cvFileName: cvPdfName
-      }).catch((err) => {
-        console.warn('[CareerContext] Failed to sync CV to Neon:', err?.message);
-      });
-    }, 700);
+    if (!isAuthenticated || !user?.id || isCvHydrating || !hasUserEditedCvRef.current) {
+      return;
+    }
 
-    return () => clearTimeout(timer);
-  }, [cvData, cvPdfBase64, cvPdfName, isAuthenticated, user?.id]);
+    setCvSyncState((prev) => ({ ...prev, status: 'saving' }));
+    if (cvSaveTimerRef.current) {
+      clearTimeout(cvSaveTimerRef.current);
+    }
+
+    cvSaveTimerRef.current = setTimeout(() => {
+      saveCvToCloud(cvData);
+    }, 1500);
+
+    return () => {
+      if (cvSaveTimerRef.current) {
+        clearTimeout(cvSaveTimerRef.current);
+      }
+    };
+  }, [cvData, cvPdfBase64, cvPdfName, isAuthenticated, user?.id, isCvHydrating]);
 
   // Helper method to update job filters with intelligent geographic cascading
   const updateFilter = (key, value) => {
     setJobFilters((prev) => {
       if (key === 'region') {
+        if (value === ALL_REGIONS_OPTION) {
+          return {
+            ...prev,
+            region: ALL_REGIONS_OPTION,
+            country:
+              prev.country && prev.country !== GLOBAL_REMOTE_COUNTRY
+                ? prev.country
+                : 'Bangladesh',
+            countryIndeed: getCountryIndeed(
+              prev.country && prev.country !== GLOBAL_REMOTE_COUNTRY
+                ? prev.country
+                : 'Bangladesh'
+            ),
+            state:
+              prev.country && prev.country !== GLOBAL_REMOTE_COUNTRY
+                ? prev.state || ALL_STATES_OPTION
+                : ALL_STATES_OPTION,
+            city:
+              prev.country && prev.country !== GLOBAL_REMOTE_COUNTRY
+                ? prev.city || ALL_CITIES_OPTION
+                : ALL_CITIES_OPTION
+          };
+        }
         const { country, state, city } = getDefaultGeoForRegion(value);
         return {
           ...prev,
           region: value,
           country,
+          countryIndeed: getCountryIndeed(country),
           state,
-          city
+          city,
+          jobType: value === GLOBAL_REMOTE_REGION ? 'Remote' : prev.jobType
         };
       }
 
       if (key === 'country') {
-        const states = getStatesForCountry(prev.region, value);
-        const newState = states[0] || '';
-        const cities = getCitiesForState(prev.region, value, newState);
-        const newCity = cities[0] || '';
+        const meta = getCountryMeta(value);
         return {
           ...prev,
+          region:
+            prev.region === ALL_REGIONS_OPTION
+              ? ALL_REGIONS_OPTION
+              : meta?.region || prev.region,
           country: value,
-          state: newState,
-          city: newCity
+          countryIndeed: getCountryIndeed(value),
+          state: ALL_STATES_OPTION,
+          city: ALL_CITIES_OPTION
         };
       }
 
       if (key === 'state') {
-        const cities = getCitiesForState(prev.region, prev.country, value);
-        const newCity = cities[0] || '';
         return {
           ...prev,
-          state: value,
-          city: newCity
+          state: value || ALL_STATES_OPTION,
+          city: ALL_CITIES_OPTION
         };
       }
 
@@ -821,6 +1012,19 @@ export const CareerProvider = ({ children }) => {
         [key]: value
       };
     });
+  };
+
+  const applyLocationPreset = (preset) => {
+    if (!preset) return;
+    setJobFilters((prev) => ({
+      ...prev,
+      region: preset.region || prev.region,
+      country: preset.country || prev.country,
+      countryIndeed: getCountryIndeed(preset.country || prev.country),
+      state: preset.state || ALL_STATES_OPTION,
+      city: preset.city || ALL_CITIES_OPTION,
+      ...(preset.jobType ? { jobType: preset.jobType } : {})
+    }));
   };
 
   const resetFilters = () => {
@@ -836,6 +1040,11 @@ export const CareerProvider = ({ children }) => {
     applyCvSolution,
     addSkillToCv,
     resetCvData,
+    saveCvToCloud,
+    refreshSavedCv,
+    hasSavedCv,
+    isCvHydrating,
+    cvSyncState,
 
     // Dynamic CV Versioning, Fingerprint & Cache Invalidation
     cvHash,
@@ -877,6 +1086,7 @@ export const CareerProvider = ({ children }) => {
     jobFilters,
     setJobFilters,
     updateFilter,
+    applyLocationPreset,
     resetFilters,
 
     // Backward-compatibility aliases for existing components

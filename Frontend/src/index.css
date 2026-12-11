@@ -34,50 +34,143 @@ body {
   color: var(--color-base-content);
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes floatDelayed {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(5px);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 5.5s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: floatDelayed 6.5s ease-in-out infinite;
+}
+
+.animate-fade-slide {
+  animation: fadeSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-shimmer-sweep {
+  animation: shimmerSweep 2.6s ease-in-out infinite;
+}
+
 /* Print styles for A4 PDF export of #cv-printable-area */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 10mm 15mm 10mm 15mm;
+    margin: 10mm 12mm;
   }
 
   html,
-  body {
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
     background: #FFFFFF !important;
     color: #111827 !important;
-    font-size: 11pt;
+    font-size: 9.5pt !important;
+    line-height: 1.35 !important;
     margin: 0 !important;
     padding: 0 !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
 
-  /* Hide all elements during print */
-  body * {
-    visibility: hidden;
+  /* Remove non-CV app chrome and editor columns from flow completely */
+  aside,
+  nav,
+  .no-print {
+    display: none !important;
   }
 
-  /* Display only the printable CV container and its children */
-  #cv-printable-area,
-  #cv-printable-area * {
-    visibility: visible;
-  }
-
-  #cv-printable-area {
-    position: absolute;
-    left: 0;
-    top: 0;
+  /* Flatten flex/min-h-screen/overflow wrappers so only CV content occupies pages */
+  .print-shell-reset {
+    display: block !important;
+    position: static !important;
     width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
-    border: none !important;
-    box-shadow: none !important;
     background: #FFFFFF !important;
   }
 
-  /* Force hide any elements explicitly tagged with no-print */
-  .no-print {
-    display: none !important;
-    visibility: hidden !important;
+  #cv-printable-area,
+  #cv-print-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    font-size: 9.5pt !important;
+    line-height: 1.35 !important;
+  }
+
+  #cv-printable-area > div:last-child,
+  #cv-print-sheet > div:last-child {
+    margin-bottom: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  #cv-printable-area .cv-print-section-heading,
+  #cv-print-sheet .cv-print-section-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  #cv-printable-area .cv-print-item,
+  #cv-print-sheet .cv-print-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

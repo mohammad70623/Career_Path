@@ -36,7 +36,12 @@ import {
 import toast from 'react-hot-toast';
 
 import { useCareer } from '../context/CareerContext';
-import { analyzeCVUniversal, searchLiveJobsWithGuard } from '../services/api';
+import {
+  analyzeCVUniversal,
+  getMatchBadgeMeta,
+  hasMeaningfulCvData,
+  searchLiveJobsWithGuard
+} from '../services/api';
 import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
 import { SmartApplyModal } from '../components/jobs/SmartApplyModal';
 
@@ -234,7 +239,7 @@ export const DashboardPage = () => {
           title: item.jobTitle || item.title || 'Audited Recruiter Posting',
           company: item.company || 'Unlisted Employer',
           location: item.location || 'Remote / Online',
-          cvMatchScore: item.cvMatchScore || 85,
+          cvMatchScore: item.cvMatchScore ?? null,
           fraudProbability: item.fraudProbability !== undefined ? item.fraudProbability : 12,
           safetyStatus: item.safetyStatus || 'safe',
           modelSource: item.modelSource || 'Custom ML Guard (fake_job_models.joblib)',
@@ -253,7 +258,7 @@ export const DashboardPage = () => {
             title: j.title,
             company: j.company,
             location: j.location,
-            cvMatchScore: j.cvMatchScore || 88,
+            cvMatchScore: j.cvMatchScore ?? null,
             fraudProbability: j.fraudProbability !== undefined ? j.fraudProbability : 5,
             safetyStatus: j.safetyStatus || 'safe',
             modelSource: j.modelSource || 'Custom ML Guard (fake_job_models.joblib)',
@@ -786,7 +791,7 @@ export const DashboardPage = () => {
                   const rawStatus = (job.safetyStatus || '').toLowerCase();
                   const isSafe = rawStatus.includes('safe');
                   const isScam = rawStatus.includes('scam') || rawStatus.includes('high');
-                  const matchVal = job.cvMatchScore ? `${job.cvMatchScore}% Match` : '90% Match';
+                  const matchBadge = getMatchBadgeMeta(job.cvMatchScore, hasMeaningfulCvData(cvData));
                   const noteText = job.notes || job.description || 'Verified via Custom ML Guard.';
                   const fraudPct = job.fraudProbability !== undefined ? job.fraudProbability : (isSafe ? 3 : 88);
 
@@ -816,8 +821,8 @@ export const DashboardPage = () => {
                         {job.location}
                       </td>
                       <td>
-                        <span className="font-semibold text-primary font-mono bg-base-200 px-2 py-0.5 rounded whitespace-nowrap">
-                          {matchVal}
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${matchBadge.className}`}>
+                          {matchBadge.text}
                         </span>
                       </td>
                       <td>

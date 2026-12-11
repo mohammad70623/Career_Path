@@ -68,15 +68,20 @@ class TrustedDeviceSession(Base):
 
 
 class CVProfileRecord(Base):
-    """Persisted structured CV profile and optional base64 PDF per user."""
+    """Persisted structured CV profile, extracted raw text, analysis, and optional PDF per user."""
 
     __tablename__ = "cv_profiles"
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     profile_json = Column(Text, nullable=False)
+    raw_text = Column(Text, nullable=True)
     cv_pdf_base64 = Column(Text, nullable=True)
     cv_file_name = Column(String, nullable=True)
+    source_mode = Column(String, default="manual", nullable=False)
+    target_region = Column(String, nullable=True)
+    target_sector = Column(String, nullable=True)
+    latest_analysis_json = Column(Text, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False)
 
     user = relationship("User", back_populates="cv_profile")

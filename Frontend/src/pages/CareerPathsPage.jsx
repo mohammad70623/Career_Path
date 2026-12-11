@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 
 import { useCareer } from '../context/CareerContext';
-import { GlobalFilterBar } from '../components/GlobalFilterBar';
+import { GlobalLocationFilter } from '../components/GlobalLocationFilter';
 import { predictCareerPaths } from '../services/api';
 
 const TRACK_FILTER_OPTIONS = [
@@ -39,23 +39,26 @@ export const CareerPathsPage = () => {
     careerTrajectories,
     setCareerTrajectories,
     cvVersion,
+    isCvHydrating,
     setSelectedRoadmapPath
   } = useCareer();
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [selectedTrack, setSelectedTrack] = useState('all');
-  const lastFetchedVersion = useRef(null);
+  const lastFetchedKey = useRef('');
+  const filterSignature = JSON.stringify(jobFilters);
 
   // Trigger live all-department career prediction
-  const handleGeneratePaths = async () => {
+  const handleGeneratePaths = async (showToast = true) => {
     setIsGenerating(true);
-    const toastId = toast.loading('Finding the best career paths for you...', { id: 'career-pred' });
+    const toastId = showToast
+      ? toast.loading('Finding the best career paths for you...', { id: 'career-pred' })
+      : null;
 
     try {
       const response = await predictCareerPaths(cvData, jobFilters, uploadedFile);
 
       if (response && response.paths && response.paths.length > 0) {
-        // Enforce strict highest-to-lowest sorting by matchScore (Top 3 ML predictions)
         const sortedPaths = [...response.paths]
           .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
           .slice(0, 3);
@@ -70,41 +73,59 @@ export const CareerPathsPage = () => {
         };
 
         setCareerTrajectories(updatedResult);
-        lastFetchedVersion.current = cvVersion;
-        toast.success(`Generated ${sortedPaths.length} ranked trajectories across ${response.detectedDiscipline || 'your discipline'}!`, {
-          id: toastId,
-          icon: '✨'
-        });
+        lastFetchedKey.current = `${cvVersion}|${filterSignature}`;
+        if (toastId) {
+          toast.success(
+            `Generated ${sortedPaths.length} ranked trajectories across ${response.detectedDiscipline || 'your discipline'}!`,
+            { id: toastId, icon: '✨' }
+          );
+        }
       } else {
         throw new Error('Empty trajectory array returned');
       }
     } catch (error) {
       console.warn('[CareerPaths] Prediction notice:', error.message);
-      toast.dismiss(toastId);
+      if (toastId) toast.dismiss(toastId);
     } finally {
       setIsGenerating(false);
     }
   };
 
-  // Automatically fetch fresh career recommendations whenever CV is updated or uploaded (cvVersion changes)
+  // Automatically re-fetch career trajectories whenever persisted CV finishes loading or changes
   useEffect(() => {
+    if (isCvHydrating) return;
+    const requestKey = `${cvVersion}|${filterSignature}`;
     const needsGeneration =
       !careerTrajectories ||
       !careerTrajectories.paths ||
       careerTrajectories.paths.length === 0 ||
-      lastFetchedVersion.current !== cvVersion;
+      lastFetchedKey.current !== requestKey;
 
     if (needsGeneration) {
-      lastFetchedVersion.current = cvVersion;
-      handleGeneratePaths();
+      lastFetchedKey.current = requestKey;
+      const timer = setTimeout(() => {
+        handleGeneratePaths(false);
+      }, 150);
+      return () => clearTimeout(timer);
     }
-  }, [cvVersion, careerTrajectories]);
+  }, [cvVersion, filterSignature, isCvHydrating]);
 
   const paths = careerTrajectories?.paths || [];
   const detectedDiscipline = careerTrajectories?.detectedDiscipline || 'Universal Cross-Disciplinary Systems';
   const academicEligibilityNote = careerTrajectories?.academicEligibilityNote || '';
   const candidateSummary = careerTrajectories?.candidateSummary || `Candidate profile indicates strong technical velocity in ${cvData.targetRole || 'Professional Practice'} with verified academic credentials.`;
-  const marketInsight = careerTrajectories?.marketInsight || `Active hiring demand observed in ${jobFilters.city}, ${jobFilters.country} (${jobFilters.region}) for ${jobFilters.industry} specialists.`;
+  const targetLocationSummary =
+    jobFilters.region === 'Global / Anywhere (Remote)' || jobFilters.country === 'Worldwide (Remote)'
+      ? 'Global / Anywhere (Remote)'
+      : [
+          jobFilters.city && jobFilters.city !== 'All Cities' ? jobFilters.city : null,
+          jobFilters.country || null
+        ]
+          .filter(Boolean)
+          .join(', ') + (jobFilters.region && jobFilters.region !== 'All Regions' ? ` (${jobFilters.region})` : '');
+  const marketInsight =
+    careerTrajectories?.marketInsight ||
+    `Active hiring demand observed in ${targetLocationSummary || 'Global'} for ${jobFilters.industry} specialists.`;
 
   // Compute category counts for filter pills
   const trackCounts = useMemo(() => {
@@ -219,7 +240,7 @@ export const CareerPathsPage = () => {
 
         <div className="flex items-center gap-3">
           <button
-            onClick={handleGeneratePaths}
+            onClick={() => handleGeneratePaths(true)}
             disabled={isGenerating}
             className="btn btn-sm btn-primary rounded-xl text-primary-content gap-2 font-semibold shadow-xs"
           >
@@ -238,8 +259,12 @@ export const CareerPathsPage = () => {
         </div>
       </div>
 
-      {/* Global Filter Bar (10-Point Parameter Ribbon) */}
-      <GlobalFilterBar onFilterChange={handleGeneratePaths} />
+      {/* Global Searchable Location & Employment Filter System */}
+      <GlobalLocationFilter
+        liveResultCount={filteredPaths.length}
+        liveResultLabel="trajectories"
+        onApplyFilters={() => handleGeneratePaths(true)}
+      />
 
       {/* Executive Summary & Live Market Insight Banner */}
       <div className="card bg-base-100 border border-base-300 rounded-2xl p-6 shadow-sm space-y-4">
@@ -298,7 +323,7 @@ export const CareerPathsPage = () => {
 
           <button
             type="button"
-            onClick={handleGeneratePaths}
+            onClick={() => handleGeneratePaths(true)}
             disabled={isGenerating}
             className="btn btn-xs btn-outline border-base-300 text-primary hover:bg-primary hover:text-primary-content gap-1 font-medium shrink-0 self-end sm:self-auto"
           >
@@ -415,6 +440,11 @@ export const CareerPathsPage = () => {
                   <span className="text-sm font-bold text-primary font-mono">
                     {path.salaryRange}
                   </span>
+                  {path.salaryMatchesFilter === false && path.salaryFilterNote && (
+                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                      {path.salaryFilterNote}
+                    </span>
+                  )}
                   <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                     {path.demandLevel}
                   </span>
@@ -484,7 +514,7 @@ export const CareerPathsPage = () => {
               {/* Bottom Actions */}
               <div className="pt-3 border-t border-base-300/60 flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-base-content/60">
-                  Targeting: <strong className="text-base-content">{jobFilters.city}, {jobFilters.country}</strong> • Industry:{' '}
+                  Targeting: <strong className="text-base-content">{targetLocationSummary}</strong> • Industry:{' '}
                   <strong className="text-base-content">{jobFilters.industry}</strong>
                 </span>
 

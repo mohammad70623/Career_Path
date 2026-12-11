@@ -1,22 +1,364 @@
+import asyncio
+import importlib
+import importlib.util
 import os
 import re
 import socket
-import asyncio
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+
 import httpx
-from tavily import AsyncTavilyClient
 from langchain_openai import ChatOpenAI
+from tavily import AsyncTavilyClient
 
 from app.schemas import (
+    JobFilters,
+    JobFraudCheckRequest,
+    LiveJobItem,
     LiveJobsSearchRequest,
     LiveJobsSearchResponse,
-    LiveJobItem,
-    RawExtractedJobsList,
     RawExtractedJob,
-    JobFraudCheckRequest
+    RawExtractedJobsList,
 )
 from app.services.fraud_detector import evaluate_job_fraud
+from app.services.job_matcher import compute_job_cv_match
+
+WILDCARD_REGIONS = {"", "all regions", "global / anywhere (remote)"}
+WILDCARD_COUNTRIES = {"", "worldwide (remote)", "global", "all countries"}
+WILDCARD_STATES = {"", "all states / divisions", "all states", "all"}
+WILDCARD_CITIES = {"", "all cities", "all"}
+
+COUNTRY_INDEED_MAP: Dict[str, str] = {
+    "usa": "USA",
+    "united states": "USA",
+    "united states of america": "USA",
+    "us": "USA",
+    "uk": "UK",
+    "united kingdom": "UK",
+    "great britain": "UK",
+    "uae": "United Arab Emirates",
+    "united arab emirates": "United Arab Emirates",
+    "saudi arabia": "Saudi Arabia",
+    "ksa": "Saudi Arabia",
+    "bangladesh": "Bangladesh",
+    "india": "India",
+    "pakistan": "Pakistan",
+    "germany": "Germany",
+    "canada": "Canada",
+    "singapore": "Singapore",
+    "australia": "Australia",
+    "france": "France",
+    "netherlands": "Netherlands",
+    "switzerland": "Switzerland",
+    "ireland": "Ireland",
+    "japan": "Japan",
+    "south korea": "South Korea",
+    "malaysia": "Malaysia",
+    "indonesia": "Indonesia",
+    "philippines": "Philippines",
+    "thailand": "Thailand",
+    "vietnam": "Vietnam",
+    "qatar": "Qatar",
+    "kuwait": "Kuwait",
+    "bahrain": "Bahrain",
+    "oman": "Oman",
+    "new zealand": "New Zealand",
+    "spain": "Spain",
+    "italy": "Italy",
+    "portugal": "Portugal",
+    "poland": "Poland",
+    "sweden": "Sweden",
+    "norway": "Norway",
+    "denmark": "Denmark",
+    "finland": "Finland",
+    "austria": "Austria",
+    "belgium": "Belgium",
+    "brazil": "Brazil",
+    "mexico": "Mexico",
+    "argentina": "Argentina",
+    "chile": "Chile",
+    "colombia": "Colombia",
+    "peru": "Peru",
+    "south africa": "South Africa",
+    "nigeria": "Nigeria",
+    "egypt": "Egypt",
+    "turkey": "Turkey",
+    "israel": "Israel",
+}
+
+COUNTRY_ALIASES: Dict[str, List[str]] = {
+    "usa": ["usa", "united states", "u.s.", "us"],
+    "uk": ["uk", "united kingdom", "england", "scotland", "wales"],
+    "uae": ["uae", "united arab emirates", "dubai", "abu dhabi"],
+    "saudi arabia": ["saudi arabia", "ksa", "riyadh", "jeddah", "dammam"],
+    "bangladesh": ["bangladesh", "bd", "dhaka", "chattogram", "chittagong", "sylhet"],
+    "india": ["india", "bengaluru", "bangalore", "mumbai", "delhi", "hyderabad", "pune", "chennai"],
+}
+
+CITY_ALIASES: Dict[str, List[str]] = {
+    "new york city": ["new york city", "new york", "nyc", "manhattan", "brooklyn"],
+    "bengaluru": ["bengaluru", "bangalore"],
+    "chattogram": ["chattogram", "chittagong"],
+    "washington, d.c.": ["washington, d.c.", "washington dc", "washington d.c."],
+    "san francisco": ["san francisco", "sf", "bay area"],
+}
+
+INDUSTRY_KEYWORDS: Dict[str, List[str]] = {
+    "it & software": [
+        "software", "engineer", "developer", "backend", "frontend", "full stack", "fullstack",
+        "devops", "cloud", "api", "microservices", "python", "java", "typescript", "react",
+        "kubernetes", "docker", "qa", "platform", "systems", "saas", "tech",
+    ],
+    "ai & data science": [
+        "ai", "artificial intelligence", "machine learning", "ml", "data scientist",
+        "data engineer", "data analyst", "nlp", "llm", "computer vision", "deep learning",
+        "pytorch", "tensorflow", "analytics", "mlops", "rag",
+    ],
+    "healthcare": [
+        "health", "healthcare", "medical", "clinical", "hospital", "pharma", "nursing",
+        "biomedical", "ehr", "emr", "hipaa", "patient", "diagnostic", "biotech",
+    ],
+    "finance & fintech": [
+        "finance", "financial", "fintech", "banking", "bank", "payment", "payments",
+        "accounting", "audit", "risk", "investment", "trading", "valuation", "mfs",
+        "ledger", "credit", "insurance",
+    ],
+    "e-commerce": [
+        "e-commerce", "ecommerce", "retail", "marketplace", "merchant", "commerce",
+        "shopify", "supply", "fulfillment", "storefront", "checkout",
+    ],
+    "education": [
+        "education", "edtech", "university", "lecturer", "faculty", "teacher", "teaching",
+        "curriculum", "academic", "professor", "school", "training",
+    ],
+    "engineering": [
+        "engineering", "mechanical", "electrical", "civil", "cad", "solidworks",
+        "embedded", "iot", "firmware", "hardware", "manufacturing", "structural",
+    ],
+    "business & management": [
+        "business", "management", "product manager", "operations", "strategy", "consultant",
+        "project manager", "scrum", "agile", "hr", "human resources", "analyst",
+    ],
+    "marketing & sales": [
+        "marketing", "sales", "seo", "sem", "growth", "brand", "crm", "content",
+        "social media", "performance", "b2b", "account executive",
+    ],
+    "design & creative": [
+        "design", "designer", "ui", "ux", "figma", "graphic", "creative", "product design",
+        "illustrator", "branding", "prototyping",
+    ],
+    "logistics & supply chain": [
+        "logistics", "supply chain", "procurement", "warehouse", "inventory", "freight",
+        "shipping", "distribution", "fleet", "erp",
+    ],
+    "research & science": [
+        "research", "scientist", "laboratory", "lab", "publication", "experiment",
+        "biotech", "microbiology", "clinical research", "r&d",
+    ],
+}
+
+
+def resolve_strict_location(filters: JobFilters) -> Tuple[str, str, str, str, str, bool]:
+    """
+    Resolve strict geographic parameters from JobFilters:
+    Returns (location_query, country_indeed, clean_country, clean_state, clean_city, is_global_remote).
+    """
+    raw_region = (filters.region or "").strip()
+    raw_country = (filters.country or "").strip()
+    raw_state = (filters.state or "").strip()
+    raw_city = (filters.city or "").strip()
+
+    is_global_remote = (
+        raw_region.lower() == "global / anywhere (remote)"
+        or raw_country.lower() in {"worldwide (remote)", "global"}
+    )
+
+    clean_country = "" if raw_country.lower() in WILDCARD_COUNTRIES else raw_country
+    clean_state = "" if raw_state.lower() in WILDCARD_STATES else raw_state
+    clean_city = "" if raw_city.lower() in WILDCARD_CITIES else raw_city
+
+    if is_global_remote:
+        location_query = "Remote"
+        country_indeed = (filters.countryIndeed or "").strip() or "USA"
+        return location_query, country_indeed, "", "", "", True
+
+    parts = [p for p in (clean_city, clean_state, clean_country) if p]
+    location_query = ", ".join(parts) if parts else "Remote"
+    explicit_indeed = (filters.countryIndeed or "").strip()
+    country_indeed = explicit_indeed or COUNTRY_INDEED_MAP.get(clean_country.lower(), clean_country or "USA")
+    return location_query, country_indeed, clean_country, clean_state, clean_city, False
+
+
+def _parse_salary_min_usd_monthly(filters: JobFilters) -> Optional[float]:
+    if filters.salaryMin is not None and filters.salaryMin > 0:
+        return float(filters.salaryMin)
+    raw = (filters.salary or "").strip().lower()
+    if not raw or "any" in raw:
+        return None
+    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", raw)]
+    return nums[0] if nums else None
+
+
+def _extract_job_salary_usd_monthly(salary_str: str, location_str: str) -> Optional[float]:
+    raw = (salary_str or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if any(k in low for k in ("competitive", "negotiable", "market")):
+        return None
+
+    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", raw)]
+    if not nums:
+        return None
+    val = max(nums)
+
+    # Rough FX normalization to monthly USD for consistent strict salary threshold checks
+    if "bdt" in low or "৳" in low or "tk" in low:
+        val = val / 120.0
+    elif "₹" in low or "inr" in low:
+        val = val / 84.0
+    elif "aed" in low:
+        val = val / 3.67
+    elif "sar" in low:
+        val = val / 3.75
+    elif "£" in low or "gbp" in low:
+        val = val * 1.27
+    elif "€" in low or "eur" in low:
+        val = val * 1.09
+    elif "pkr" in low:
+        val = val / 278.0
+    elif "cad" in low or ("$" in low and "canada" in (location_str or "").lower()):
+        val = val * 0.73
+
+    if "/ yr" in low or "/yr" in low or "year" in low or "annum" in low:
+        val = val / 12.0
+    elif "/ wk" in low or "week" in low:
+        val = val * 4.33
+    elif "/ day" in low or "day" in low:
+        val = val * 22.0
+    elif "/ hr" in low or "hour" in low:
+        val = val * 160.0
+
+    return val
+
+
+def _strip_admin_suffix(state: str) -> str:
+    s = (state or "").strip().lower()
+    for suffix in (" division", " province", " state", " region", " governorate", " capital territory"):
+        if s.endswith(suffix):
+            return s[: -len(suffix)].strip()
+    return s
+
+
+def matches_strict_filters(job: RawExtractedJob, req: LiveJobsSearchRequest) -> bool:
+    """
+    Strictly enforce all geographic and employment parameters on any scraped/extracted job.
+    Never leaks postings from unrelated countries/cities or mismatched criteria.
+    """
+    filters = req.filters
+    _, _, clean_country, clean_state, clean_city, is_global_remote = resolve_strict_location(filters)
+
+    job_loc = (job.location or "").lower()
+    job_type_blob = (job.jobType or "").lower()
+    job_text_blob = f"{job.title or ''} {job.company or ''} {job.location or ''} {job.jobType or ''} {job.description or ''}".lower()
+
+    work_mode = (filters.workMode or filters.jobType or "All").strip().lower()
+    employment_type = (filters.employmentType or filters.employment or "All").strip().lower()
+    seniority = (filters.seniority or filters.experience or "All").strip().lower()
+    industry = (filters.industry or "All").strip().lower()
+    work_auth = (filters.workAuth or "Any").strip().lower()
+    salary_min_usd = _parse_salary_min_usd_monthly(filters)
+
+    # 1. Geographic filtering (strict)
+    if is_global_remote:
+        if "remote" not in job_loc and "remote" not in job_type_blob and "anywhere" not in job_loc:
+            return False
+    else:
+        if clean_country:
+            country_tokens = COUNTRY_ALIASES.get(clean_country.lower(), [clean_country.lower()])
+            if not any(tok in job_loc or tok in (job.description or "").lower() for tok in country_tokens):
+                return False
+
+        if clean_state:
+            state_core = _strip_admin_suffix(clean_state)
+            # Accept explicit state mention OR matching city within the same state/country
+            if clean_city:
+                city_tokens = CITY_ALIASES.get(clean_city.lower(), [clean_city.lower()])
+                if not any(ct in job_loc or ct in (job.description or "").lower() for ct in city_tokens):
+                    return False
+            elif state_core and state_core not in job_loc and state_core not in (job.description or "").lower():
+                # If job specifies a different city/state explicitly and doesn't mention state_core, reject
+                if "," in job_loc:
+                    first_seg = job_loc.split(",")[0].strip()
+                    if first_seg and first_seg != clean_country.lower() and state_core not in first_seg:
+                        return False
+
+        if clean_city:
+            city_tokens = CITY_ALIASES.get(clean_city.lower(), [clean_city.lower()])
+            if not any(ct in job_loc or ct in (job.description or "").lower() for ct in city_tokens):
+                return False
+
+    # 2. Work Mode (Remote / Hybrid / On-site)
+    if work_mode and work_mode != "all":
+        if "remote" in work_mode:
+            if "remote" not in job_type_blob and "remote" not in job_loc and "remote" not in (job.title or "").lower():
+                return False
+        elif "hybrid" in work_mode:
+            if "hybrid" not in job_type_blob and "hybrid" not in job_text_blob:
+                return False
+        elif "on-site" in work_mode or "onsite" in work_mode:
+            if "on-site" not in job_type_blob and "onsite" not in job_type_blob:
+                if "remote" in job_type_blob or "hybrid" in job_type_blob:
+                    return False
+
+    # 3. Employment Type (Full-time / Part-time / Contract / Internship)
+    if employment_type and employment_type != "all":
+        if employment_type == "internship":
+            if "intern" not in job_type_blob and "intern" not in (job.title or "").lower():
+                return False
+        elif employment_type not in job_type_blob and employment_type not in job_text_blob:
+            return False
+
+    # 4. Seniority (Entry / Mid / Senior / Lead / Principal)
+    if seniority and seniority != "all":
+        title_desc = f"{job.title or ''} {job.description or ''}".lower()
+        if "entry" in seniority:
+            if any(bad in (job.title or "").lower() for bad in ("principal", "director", "vp ", "head of", "lead ")):
+                return False
+            if not any(k in title_desc for k in ("entry", "junior", "associate", "intern", "graduate", "0-2", "1+ year")):
+                return False
+        elif "mid" in seniority:
+            if any(bad in (job.title or "").lower() for bad in ("intern", "principal", "director")):
+                return False
+        elif "lead" in seniority or "principal" in seniority:
+            if not any(k in title_desc for k in ("lead", "principal", "staff", "architect", "director", "head", "6+ years", "7+ years", "8+ years")):
+                return False
+        elif "senior" in seniority:
+            if not any(k in title_desc for k in ("senior", "sr.", "lead", "staff", "principal", "4+ years", "5+ years", "6+ years")):
+                return False
+
+    # 5. Industry Sector
+    if industry and industry != "all":
+        keywords = INDUSTRY_KEYWORDS.get(industry, [w for w in re.split(r"[\s&/]+", industry) if len(w) > 2])
+        if not any(kw in job_text_blob for kw in keywords):
+            return False
+
+    # 6. Minimum Salary
+    if salary_min_usd is not None:
+        job_sal_usd = _extract_job_salary_usd_monthly(job.salary or "", job.location or "")
+        if job_sal_usd is not None and job_sal_usd < salary_min_usd:
+            return False
+
+    # 7. Visa / Work Authorization
+    if filters.visaSponsorship is True or "visa sponsorship" in work_auth:
+        if not any(k in job_text_blob for k in ("visa", "sponsorship", "relocation")):
+            return False
+    elif "remote global" in work_auth:
+        if "remote" not in job_text_blob:
+            return False
+
+    return True
+
 
 def extract_domain_hostname(url: str) -> str:
     """Extracts a clean, display-ready domain name from a URL."""
@@ -31,6 +373,7 @@ def extract_domain_hostname(url: str) -> str:
         return domain.strip().lower()
     except Exception:
         return ""
+
 
 def classify_platform(domain: str, source: str = "") -> str:
     """Accurately classifies the job circular source platform based on domain and text signals."""
@@ -56,54 +399,136 @@ def classify_platform(domain: str, source: str = "") -> str:
         return "Company Career Portal"
     return "Company Career Portal"
 
+
 async def check_url_reachability(url: str, client: httpx.AsyncClient) -> bool:
     """
     Lightweight async HEAD/GET check.
     Returns False only if status is strictly 404/410 or invalid scheme.
-    Preserves 200, 301, 302, 403 (Cloudflare/LinkedIn bot walls), 429, timeouts, etc.
     """
     if not url or not url.startswith(("http://", "https://")):
         return False
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
     try:
         resp = await client.head(url, headers=headers, timeout=4.0)
-        if resp.status_code in [404, 410]:
-            return False
-        return True
+        return resp.status_code not in (404, 410)
     except httpx.HTTPStatusError as e:
-        if e.response.status_code in [404, 410]:
-            return False
-        return True
+        return e.response.status_code not in (404, 410)
     except Exception:
         try:
             async with client.stream("GET", url, headers=headers, timeout=4.0) as stream_resp:
-                if stream_resp.status_code in [404, 410]:
-                    return False
-                return True
+                return stream_resp.status_code not in (404, 410)
         except Exception:
             return True
 
-def _generate_fallback_jobs(req: LiveJobsSearchRequest) -> List[RawExtractedJob]:
+
+def _scrape_jobspy_sync(
+    search_term: str,
+    location_query: str,
+    country_indeed: str,
+    is_remote: bool,
+) -> List[RawExtractedJob]:
+    """Optional python-jobspy scraper using exact country_indeed and strict location."""
+    if importlib.util.find_spec("jobspy") is None:
+        return []
+    jobspy_mod = importlib.import_module("jobspy")
+    scrape_fn = getattr(jobspy_mod, "scrape_jobs", None)
+    if scrape_fn is None:
+        return []
+
+    df = scrape_fn(
+        site_name=["indeed", "linkedin"],
+        search_term=search_term,
+        location=location_query,
+        country_indeed=country_indeed,
+        is_remote=is_remote,
+        results_wanted=15,
+        hours_old=336,
+    )
+    if df is None or len(df) == 0:
+        return []
+
+    extracted: List[RawExtractedJob] = []
+    for idx, row in enumerate(df.to_dict(orient="records")):
+        title = str(row.get("title") or "").strip()
+        company = str(row.get("company") or "").strip()
+        job_url = str(row.get("job_url") or "").strip()
+        if not title or not job_url.startswith(("http://", "https://")):
+            continue
+        loc = str(row.get("location") or location_query).strip()
+        desc = str(row.get("description") or "").strip()
+        job_type_val = str(row.get("job_type") or ("Remote" if row.get("is_remote") else "Full-time")).strip()
+        if row.get("is_remote") and "remote" not in job_type_val.lower():
+            job_type_val = f"{job_type_val} • Remote"
+        min_amt = row.get("min_amount")
+        max_amt = row.get("max_amount")
+        currency = str(row.get("currency") or "$").strip()
+        interval = str(row.get("interval") or "yr").strip()
+        salary_str = (
+            f"{currency}{int(min_amt):,} – {int(max_amt):,} / {interval}"
+            if min_amt and max_amt
+            else "Competitive Market Rate"
+        )
+        domain = extract_domain_hostname(job_url)
+        platform = classify_platform(domain, str(row.get("site") or ""))
+        extracted.append(
+            RawExtractedJob(
+                source_id=idx,
+                title=title,
+                company=company or "Verified Employer",
+                location=loc,
+                salary=salary_str,
+                jobType=job_type_val,
+                postedAt=str(row.get("date_posted") or "Recently"),
+                source=platform,
+                sourcePlatform=platform,
+                domainHostname=domain,
+                applyUrl=job_url,
+                description=desc or f"{title} opportunity at {company} in {loc}.",
+            )
+        )
+    return extracted
+
+
+def _generate_offline_jobs(req: LiveJobsSearchRequest) -> List[RawExtractedJob]:
     """
-    Synthesizes authentic job postings tailored to candidate target role and country
-    when Tavily or OpenAI is unavailable or rate-limited.
+    Generates location-accurate sample circulars ONLY when online scrapers/Tavily are offline,
+    then strictly enforces `matches_strict_filters` so incompatible filters still yield [].
     """
     clean_cv = req.cv.to_clean_text()
     target_role = clean_cv.get("targetRole") or "Software Engineer"
-    country = req.filters.country if req.useFilters and req.filters.country else "Bangladesh"
-    city = req.filters.city if req.useFilters and req.filters.city else ("Dhaka" if country == "Bangladesh" else "Regional Hub")
-    curr_prefix = "BDT " if country == "Bangladesh" else ("€" if country == "Germany" else ("£" if country == "UK" else "$"))
+    location_query, _, clean_country, clean_state, clean_city, is_global_remote = resolve_strict_location(
+        req.filters
+    )
+    country = clean_country or ("Worldwide (Remote)" if is_global_remote else "Bangladesh")
+    city = clean_city or (
+        "Remote Worldwide"
+        if is_global_remote
+        else (clean_state or ("Dhaka" if country == "Bangladesh" else "Metro Hub"))
+    )
+    loc_label = "Remote (Worldwide)" if is_global_remote else (
+        f"{clean_city}, {clean_country}" if clean_city and clean_country else location_query
+    )
+
+    curr_prefix = (
+        "BDT "
+        if country == "Bangladesh"
+        else (
+            "€"
+            if country in {"Germany", "France", "Netherlands", "Spain", "Italy", "Ireland", "Austria", "Belgium"}
+            else ("£" if country == "UK" else ("₹" if country == "India" else ("AED " if country == "UAE" else "$")))
+        )
+    )
 
     if country == "Bangladesh":
-        return [
+        candidates = [
             RawExtractedJob(
                 source_id=0,
                 title=f"Senior {target_role} & Platform Engineer",
                 company="Brain Station 23",
-                location=f"{city}, Bangladesh",
+                location=loc_label,
                 salary=f"{curr_prefix}160,000 – 240,000 / mo",
                 jobType="Full-time • Hybrid",
                 postedAt="3 hours ago",
@@ -112,33 +537,16 @@ def _generate_fallback_jobs(req: LiveJobsSearchRequest) -> List[RawExtractedJob]
                 domainHostname="brainstation-23.com",
                 applyUrl="https://brainstation-23.com/careers",
                 description=(
-                    f"Role Overview:\n"
-                    f"Brain Station 23 is seeking a talented Senior {target_role} & Platform Engineer to join our tier-1 enterprise solutions division. "
-                    f"In this role, you will lead the architecture, engineering, and maintenance of scalable microservices, cloud telemetry pipelines, "
-                    f"and high-throughput data processing workflows serving regional enterprise clients.\n\n"
-                    f"Key Responsibilities:\n"
-                    f"• Architect, implement, and deploy resilient backend microservices with sub-100ms latency targets.\n"
-                    f"• Design containerized deployment workflows using Docker and Kubernetes across multi-cloud environments.\n"
-                    f"• Partner with frontend and QA engineering squads to maintain 99.9% uptime SLA across mission-critical systems.\n"
-                    f"• Champion automated CI/CD pipelines, code reviews, and comprehensive unit/integration test coverage.\n"
-                    f"• Mentor junior and mid-level software engineers on architectural best practices and clean code patterns.\n\n"
-                    f"Required Qualifications & Stack:\n"
-                    f"• B.Sc. or M.Sc. in Computer Science, Software Engineering, or related quantitative discipline.\n"
-                    f"• 4+ years of production experience in backend technologies, REST/gRPC APIs, and SQL/NoSQL databases.\n"
-                    f"• Hands-on proficiency with modern cloud platforms (AWS/GCP), container orchestration, and Redis caching.\n"
-                    f"• Strong command of Git version control, collaborative Agile workflows, and distributed systems design.\n\n"
-                    f"What We Offer:\n"
-                    f"• Competitive compensation package with bi-annual performance bonuses and provident fund.\n"
-                    f"• Comprehensive health insurance covering employee and direct dependents.\n"
-                    f"• Hybrid work arrangement with flexible hours and dedicated professional training budget."
+                    f"Brain Station 23 is hiring a Senior {target_role} & Platform Engineer in {loc_label} "
+                    f"(IT & Software, AI & Data Science). 4+ years of production experience building scalable APIs, "
+                    f"Python/FastAPI microservices, Docker, Kubernetes, and cloud platforms. Local work permit / Bangladesh residency."
                 ),
-                cvMatchScore=96
             ),
             RawExtractedJob(
                 source_id=1,
                 title=f"Lead {target_role} Architect",
                 company="bKash Limited",
-                location=f"{city}, Bangladesh",
+                location=loc_label,
                 salary=f"{curr_prefix}190,000 – 320,000 / mo",
                 jobType="Full-time • On-site",
                 postedAt="1 day ago",
@@ -147,23 +555,9 @@ def _generate_fallback_jobs(req: LiveJobsSearchRequest) -> List[RawExtractedJob]
                 domainHostname="bkash.com",
                 applyUrl="https://www.bkash.com/career",
                 description=(
-                    f"Role Overview:\n"
-                    f"bKash Limited, the pioneer in Bangladesh's Mobile Financial Services (MFS), is recruiting a Lead {target_role} Architect "
-                    f"to direct the next-generation financial transaction engine processing over 70 million daily operations.\n\n"
-                    f"Key Responsibilities:\n"
-                    f"• Spearhead the architecture of ultra-low-latency transaction gateways with strict zero-trust security compliance.\n"
-                    f"• Optimize high-concurrency database clusters, disaster recovery sites, and automated failover protocols.\n"
-                    f"• Enforce rigorous PCI-DSS, ISO 27001, and Bangladesh Bank regulatory compliance across all digital endpoints.\n"
-                    f"• Collaborate with fraud intelligence squads to integrate automated anomaly detection models at checkout.\n\n"
-                    f"Candidate Profile & Prerequisites:\n"
-                    f"• 6+ years of specialized experience in fintech, banking systems, or high-throughput transaction infrastructure.\n"
-                    f"• Deep mastery of distributed caching, message queues (Kafka/RabbitMQ), and database ACID guarantees.\n"
-                    f"• Bachelor's or Master's degree in Computer Science, Telecommunications, or relevant engineering field.\n\n"
-                    f"Benefits & Perks:\n"
-                    f"• Market-leading executive salary, annual gratuity, provident fund, and corporate transport allowances.\n"
-                    f"• Comprehensive medical coverage and family health protection schemes."
+                    f"bKash Limited (Finance & FinTech, IT & Software) in {loc_label} is recruiting a Lead {target_role} Architect "
+                    f"with 6+ years experience in distributed transaction gateways, Kafka, and regulatory compliance."
                 ),
-                cvMatchScore=93
             ),
             RawExtractedJob(
                 source_id=2,
@@ -178,243 +572,123 @@ def _generate_fallback_jobs(req: LiveJobsSearchRequest) -> List[RawExtractedJob]
                 domainHostname="t.me",
                 applyUrl="https://t.me/freelance_fast_cash_bd",
                 description=(
-                    f"URGENT HIRING: Remote Data Entry & Form Submission Assistant!\n"
-                    f"Earn 90K to 150K BDT weekly working just 1 to 2 hours from your mobile device or laptop. "
-                    f"No formal education, interview, or experience required. Open to students and all individuals.\n\n"
-                    f"Job Duties:\n"
-                    f"• Complete online copy-paste tasks, captcha verification, and document data transcription.\n"
-                    f"• Submit completed spreadsheets to private Telegram group coordinators.\n"
-                    f"• Instant daily payouts delivered directly to personal bKash or Nagad mobile accounts.\n\n"
-                    f"Application Instructions & Terms:\n"
-                    f"Do NOT apply via company portals or LinkedIn. Message the recruiting supervisor on Telegram (@freelance_fast_cash_bd). "
-                    f"Note: Candidate must deposit a 3,000 BDT refundable software verification fee before account activation and job kit dispatch."
+                    "URGENT HIRING in Bangladesh: Complete online copy-paste tasks and deposit a 3,000 BDT "
+                    "refundable software verification fee on Telegram before activation."
                 ),
-                cvMatchScore=34
             ),
             RawExtractedJob(
                 source_id=3,
-                title=f"Senior {target_role}",
-                company="ShopUp Labs",
-                location=f"{city}, Bangladesh",
-                salary=f"{curr_prefix}140,000 – 220,000 / mo",
-                jobType="Full-time • Hybrid",
-                postedAt="2 days ago",
-                source="Company Career Portal",
-                sourcePlatform="Company Career Portal",
-                domainHostname="shopup.com.bd",
-                applyUrl="https://shopup.com.bd",
-                description=(
-                    f"Role Overview:\n"
-                    f"ShopUp Labs is hiring an experienced Senior {target_role} to build digital infrastructure for millions of micro-entrepreneurs. "
-                    f"You will engineer intelligent retail supply chain software, inventory prediction models, and merchant credit scoring portals.\n\n"
-                    f"Core Responsibilities:\n"
-                    f"• Design scalable backend services supporting real-time warehouse logistics, route dispatching, and tracking.\n"
-                    f"• Integrate event streams to synchronize orders across e-commerce storefronts and regional fulfillment hubs.\n"
-                    f"• Maintain system health, monitor latency bottlenecks, and execute seamless zero-downtime upgrades.\n\n"
-                    f"Technical Qualifications:\n"
-                    f"• 3.5+ years of software engineering experience deploying high-traffic web applications in production.\n"
-                    f"• Strong experience with modern backend frameworks, relational databases, and asynchronous task queues.\n"
-                    f"• Passion for building accessible, impact-driven software empowering local businesses."
-                ),
-                cvMatchScore=89
-            ),
-            RawExtractedJob(
-                source_id=4,
-                title="Global AI Model Annotator ($500/Day via WhatsApp)",
-                company="International Data Talent Inc",
-                location="Remote / WhatsApp Only",
-                salary="$3,500 / week",
-                jobType="Contract • Remote",
-                postedAt="4 hours ago",
-                source="Social Media Post (WhatsApp)",
-                sourcePlatform="Social Media Post (WhatsApp)",
-                domainHostname="wa.me",
-                applyUrl="https://wa.me/message/FAKEJOBSCAMP9",
-                description=(
-                    f"IMMEDIATE START: Global AI Response Evaluator & Model Annotator.\n"
-                    f"Leading international AI lab is seeking independent contractors to evaluate conversational AI outputs from home. "
-                    f"Earn $500 per day with guaranteed same-day crypto/USDT transfers.\n\n"
-                    f"Position Requirements:\n"
-                    f"• Must have an active WhatsApp or Telegram account and access to a smartphone or computer.\n"
-                    f"• Rate AI generated answers for grammar, tone, and factual precision.\n"
-                    f"• No resume, CV review, or background verification needed.\n\n"
-                    f"Onboarding Process:\n"
-                    f"Connect with our onboarding team on WhatsApp (+1 987-555-0199). Candidates must register a trial crypto account "
-                    f"and complete a small initial security deposit to verify wallet ownership prior to receiving paid annotation tasks."
-                ),
-                cvMatchScore=40
-            ),
-            RawExtractedJob(
-                source_id=5,
                 title=f"Applied {target_role} & Cloud Specialist",
                 company="Optimizely Asia Tech Hub",
-                location=f"{city}, Bangladesh",
+                location=loc_label,
                 salary=f"{curr_prefix}150,000 – 260,000 / mo",
-                jobType="Full-time • Hybrid",
+                jobType="Full-time • Hybrid • Remote",
                 postedAt="3 days ago",
                 source="Company ATS Portal",
                 sourcePlatform="Company ATS Portal",
                 domainHostname="boards.greenhouse.io",
                 applyUrl="https://boards.greenhouse.io/optimizely",
                 description=(
-                    f"Role Overview:\n"
-                    f"Optimizely is expanding its Asia Engineering Center in Dhaka, seeking an Applied {target_role} & Cloud Specialist. "
-                    f"You will architect real-time experimentation pipelines, multi-armed bandit optimization algorithms, and digital experience engines.\n\n"
-                    f"Key Responsibilities:\n"
-                    f"• Scale low-latency SDK runtimes evaluated on billions of global user web sessions each month.\n"
-                    f"• Implement automated statistical aggregation pipelines and data visualization endpoints.\n"
-                    f"• Collaborate with global engineering squads across the US, Sweden, and Vietnam in an Agile environment.\n\n"
-                    f"Required Stack & Experience:\n"
-                    f"• 4+ years of hands-on software development with expertise in cloud architecture and distributed data stores.\n"
-                    f"• Deep understanding of API design, caching tiers, and cross-browser performance optimization.\n"
-                    f"• Excellent verbal and written English communication skills for global stakeholder collaboration."
+                    f"Optimizely in {loc_label} (IT & Software, AI & Data Science) seeks a Senior {target_role} "
+                    f"with 4+ years building experimentation pipelines, Python, cloud architecture, and scalable APIs."
                 ),
-                cvMatchScore=94
-            )
+            ),
+        ]
+    else:
+        candidates = [
+            RawExtractedJob(
+                source_id=0,
+                title=f"Senior {target_role}",
+                company="Datadog Systems",
+                location=f"{loc_label} (Remote)" if is_global_remote else loc_label,
+                salary=f"{curr_prefix}5,500 – 9,000 / mo",
+                jobType="Full-time • Remote",
+                postedAt="3 hours ago",
+                source="Company ATS Portal",
+                sourcePlatform="Company ATS Portal",
+                domainHostname="boards.greenhouse.io",
+                applyUrl="https://boards.greenhouse.io/datadog",
+                description=(
+                    f"Datadog in {loc_label} (IT & Software, AI & Data Science) seeks a Senior {target_role} "
+                    f"with 5+ years of distributed backend systems, Python, cloud observability, and Kubernetes. "
+                    f"Visa sponsorship available for qualified engineers."
+                ),
+            ),
+            RawExtractedJob(
+                source_id=1,
+                title=f"Lead {target_role} Engineer",
+                company="Stripe",
+                location=loc_label,
+                salary=f"{curr_prefix}7,000 – 11,500 / mo",
+                jobType="Full-time • Hybrid",
+                postedAt="1 day ago",
+                source="Company Career Portal",
+                sourcePlatform="Company Career Portal",
+                domainHostname="stripe.com",
+                applyUrl="https://stripe.com/jobs",
+                description=(
+                    f"Stripe in {loc_label} (Finance & FinTech, IT & Software) is hiring a Lead {target_role} Engineer "
+                    f"with 6+ years building fault-tolerant payment APIs and distributed ledger systems. Relocation & visa sponsorship supported."
+                ),
+            ),
+            RawExtractedJob(
+                source_id=2,
+                title=f"Mid-Level {target_role}",
+                company="GitLab Inc",
+                location="Remote (Global)" if is_global_remote else f"{loc_label} • Remote",
+                salary=f"{curr_prefix}4,500 – 7,500 / mo",
+                jobType="Full-time • Remote",
+                postedAt="2 days ago",
+                source="Company Career Portal",
+                sourcePlatform="Company Career Portal",
+                domainHostname="about.gitlab.com",
+                applyUrl="https://about.gitlab.com/jobs",
+                description=(
+                    f"GitLab (IT & Software) is hiring an all-remote Mid-level {target_role} in {loc_label} / Worldwide "
+                    f"with 3+ years building CI/CD tooling and cloud services. Remote global (no visa needed)."
+                ),
+            ),
         ]
 
-    # Global / Default Template
-    return [
-        RawExtractedJob(
-            source_id=0,
-            title=f"Senior {target_role}",
-            company="Datadog Systems",
-            location=f"{city}, {country}",
-            salary=f"{curr_prefix}5,500 – 9,000 / mo",
-            jobType="Full-time • Remote",
-            postedAt="3 hours ago",
-            source="Company ATS Portal",
-            sourcePlatform="Company ATS Portal",
-            domainHostname="boards.greenhouse.io",
-            applyUrl="https://boards.greenhouse.io/datadog",
-            description=(
-                f"Role Overview:\n"
-                f"Datadog is looking for a Senior {target_role} to join our core cloud monitoring platform. "
-                f"You will build high-throughput telemetry pipelines, automated tracing infrastructure, and alerting mechanisms "
-                f"handling trillions of telemetry events daily for enterprise clients worldwide.\n\n"
-                f"Key Responsibilities:\n"
-                f"• Design, build, and maintain mission-critical ingestion pipelines with strict fault tolerance.\n"
-                f"• Automate cluster deployments on Kubernetes and manage multi-region cloud topology.\n"
-                f"• Write clean, maintainable, high-efficiency code with automated test coverage and benchmark suites.\n"
-                f"• Participate in on-call engineering rotations and mentor junior teammates on systems design.\n\n"
-                f"Qualifications:\n"
-                f"• 5+ years of software development experience building distributed backend systems.\n"
-                f"• Proficiency in modern systems programming languages, distributed queues, and NoSQL databases.\n"
-                f"• Proven track record of scaling high-throughput distributed architectures under real-world load."
-            ),
-            cvMatchScore=95
-        ),
-        RawExtractedJob(
-            source_id=1,
-            title=f"Lead {target_role} Engineer",
-            company="Stripe",
-            location=f"{city}, {country}",
-            salary=f"{curr_prefix}7,000 – 11,500 / mo",
-            jobType="Full-time • Hybrid",
-            postedAt="1 day ago",
-            source="Company Career Portal",
-            sourcePlatform="Company Career Portal",
-            domainHostname="stripe.com",
-            applyUrl="https://stripe.com/jobs",
-            description=(
-                f"Role Overview:\n"
-                f"Stripe's payments infrastructure team is seeking a Lead {target_role} Engineer to architect global payment APIs "
-                f"and fund flows processing billions in online commerce. You will be responsible for bulletproof reliability, "
-                f"strict ledger reconciliation, and instant settlement integrations.\n\n"
-                f"Key Responsibilities:\n"
-                f"• Architect resilient financial transaction pipelines with zero tolerance for data inconsistency or dropped events.\n"
-                f"• Scale high-availability distributed datastores and enforce multi-tenant isolation protocols.\n"
-                f"• Collaborate with product managers, financial partners, and banking regulators worldwide.\n\n"
-                f"Prerequisites:\n"
-                f"• 6+ years of production software engineering experience in distributed systems and transaction processing.\n"
-                f"• Deep understanding of distributed transactions, idempotent APIs, and high-availability database replication.\n"
-                f"• Exceptional systems design intuition and ability to navigate ambiguous engineering challenges."
-            ),
-            cvMatchScore=92
-        ),
-        RawExtractedJob(
-            source_id=2,
-            title="Online Data Assistant ($500/day Telegram Payout)",
-            company="Global Fast Hire Network",
-            location="Remote / Telegram",
-            salary="$3,000 / week",
-            jobType="Part-time • Remote",
-            postedAt="1 hour ago",
-            source="Social Media Post (Telegram)",
-            sourcePlatform="Social Media Post (Telegram)",
-            domainHostname="t.me",
-            applyUrl="https://t.me/global_fast_cash_job",
-            description=(
-                f"EARN $500/DAY FROM HOME: Online Data Entry & Assistant Position.\n"
-                f"Global employment network is hiring remote operators to process daily e-commerce data and submit digital reviews. "
-                f"Earn $3,000 weekly with no interview, no resume submission, and flexible working hours.\n\n"
-                f"Job Details:\n"
-                f"• Review online product listings and enter data into automated web portals.\n"
-                f"• Flexible schedule: Work 1 to 2 hours per day whenever convenient.\n"
-                f"• Payouts distributed daily via Telegram crypto channels.\n\n"
-                f"How to Join:\n"
-                f"Contact hiring coordinator directly on Telegram (@global_fast_cash_job). "
-                f"A mandatory $30 crypto software activation fee is required to verify identity before task assignments begin."
-            ),
-            cvMatchScore=30
-        ),
-        RawExtractedJob(
-            source_id=3,
-            title=f"Principal {target_role}",
-            company="GitLab Inc",
-            location=f"{city}, {country}",
-            salary=f"{curr_prefix}6,500 – 10,000 / mo",
-            jobType="Full-time • All Remote",
-            postedAt="2 days ago",
-            source="Company Career Portal",
-            sourcePlatform="Company Career Portal",
-            domainHostname="about.gitlab.com",
-            applyUrl="https://about.gitlab.com/jobs",
-            description=(
-                f"Role Overview:\n"
-                f"GitLab is an all-remote pioneer hiring a Principal {target_role} to drive the vision, scalability, and technical excellence "
-                f"of our DevOps platform utilized by over 30 million registered software developers.\n\n"
-                f"Key Responsibilities:\n"
-                f"• Provide architectural leadership across complex, cross-functional distributed computing challenges.\n"
-                f"• Benchmark and optimize database query performance, CI runner scalability, and container build throughput.\n"
-                f"• Champion open-source collaboration, transparent engineering practices, and asynchronous documentation.\n\n"
-                f"Qualifications:\n"
-                f"• 8+ years of engineering experience with demonstrated leadership on large-scale open source or cloud platforms.\n"
-                f"• Exceptional proficiency in distributed systems, asynchronous architectures, and developer tooling.\n"
-                f"• Self-motivated with exemplary written asynchronous communication in an all-remote global organization."
-            ),
-            cvMatchScore=94
-        )
-    ]
+    if req.useFilters:
+        return [c for c in candidates if matches_strict_filters(c, req)]
+    return candidates
+
 
 async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSearchResponse:
     """
-    Executes 100% real, strictly grounded live job discovery via Tavily Search + OpenAI Structured Extraction,
-    with Index-Locked Source Mapping (zero URL hallucination), async HTTP link verification, and Custom ML Scam Guard auditing.
+    Executes strictly filter-driven live job discovery via optional jobspy + Tavily Search + OpenAI Extraction.
+    Never silently broadens or falls back to unrelated countries/cities when strict filters return 0 jobs.
     """
     clean_cv = req.cv.to_clean_text()
     target_role = clean_cv.get("targetRole") or "Software Engineer"
     top_skills = clean_cv.get("skills") or "Python, FastAPI, Docker"
 
-    # Step 1: Formulate Targeted Active-Job Tavily Query
+    location_query, country_indeed, clean_country, _, _, is_global_remote = resolve_strict_location(
+        req.filters
+    )
+    work_mode = (req.filters.workMode or req.filters.jobType or "All").strip()
+    employment_type = (req.filters.employmentType or req.filters.employment or "All").strip()
+    industry = (req.filters.industry or "All").strip()
+
+    # Step 1: Formulate Strict Active-Job Query
     if req.useFilters:
-        query_parts = [target_role.strip()]
-        loc = f"{req.filters.city} {req.filters.country}".strip() if (req.filters.city or req.filters.country) else ""
-        if loc:
-            query_parts.append(loc)
-        if req.filters.industry and req.filters.industry != "All":
-            query_parts.append(req.filters.industry)
-        if req.filters.jobType and req.filters.jobType != "All":
-            query_parts.append(req.filters.jobType)
-        query = " ".join(query_parts) + " job vacancy circular hiring apply 2026"
+        query_parts = [target_role.strip(), location_query]
+        if industry and industry != "All":
+            query_parts.append(industry)
+        if work_mode and work_mode != "All":
+            query_parts.append(work_mode)
+        if employment_type and employment_type != "All":
+            query_parts.append(employment_type)
+        query = " ".join(p for p in query_parts if p) + " job vacancy hiring apply 2026"
     else:
-        country_hint = req.cv.location or req.filters.country or "Bangladesh"
+        country_hint = clean_country or req.cv.location or "Bangladesh"
         query = f"{target_role} job vacancy circular hiring apply {country_hint} 2026"
 
     tavily_key = os.getenv("TAVILY_API_KEY")
     openai_key = os.getenv("OPENAI_API_KEY")
-
     raw_jobs: List[RawExtractedJob] = []
+    used_live_source = False
 
     def _is_network_available(host: str, port: int = 443, timeout: float = 0.5) -> bool:
         try:
@@ -424,7 +698,22 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
         except Exception:
             return False
 
-    # Step 2: Live Tavily Crawl with search_depth="advanced", max_results=12, days=30
+    # Step 2A: Try optional python-jobspy with exact country_indeed & strict location
+    try:
+        jobspy_jobs = await asyncio.to_thread(
+            _scrape_jobspy_sync,
+            target_role,
+            location_query,
+            country_indeed,
+            is_global_remote or ("remote" in work_mode.lower()),
+        )
+        if jobspy_jobs:
+            used_live_source = True
+            raw_jobs.extend(jobspy_jobs)
+    except Exception as exc:
+        print(f"[JobSearch] jobspy scrape notice: {exc}")
+
+    # Step 2B: Live Tavily Crawl + OpenAI Extraction
     net_ok = False
     if tavily_key and openai_key:
         net_ok = _is_network_available("api.tavily.com") and _is_network_available("api.openai.com")
@@ -439,13 +728,13 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                     max_results=12,
                     search_depth="advanced",
                     days=30,
-                    timeout=12.0
+                    timeout=12.0,
                 ),
-                timeout=12.0
+                timeout=12.0,
             )
+            used_live_source = True
             search_items = search_res.get("results", [])
 
-            # Index-Locked Source Mapping (locks each Tavily result index to its immutable verified URL)
             verified_url_map: dict[int, str] = {}
             numbered_sources: list[str] = []
 
@@ -462,32 +751,31 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
 
             if numbered_sources:
                 search_context = "\n\n---\n\n".join(numbered_sources)
-
                 llm = ChatOpenAI(
                     model="gpt-4o-mini",
                     temperature=0.0,
                     api_key=openai_key,
                     timeout=18.0,
-                    max_retries=1
+                    max_retries=1,
                 )
-                structured_llm = llm.with_structured_output(RawExtractedJobsList, method="function_calling")
+                structured_llm = llm.with_structured_output(
+                    RawExtractedJobsList, method="function_calling"
+                )
 
                 system_prompt = (
                     "You are a strict, precision-first real-time job market intelligence extractor.\n"
-                    "Your task is to extract ONLY genuine, currently open job postings explicitly present in the provided numbered Tavily sources.\n\n"
-                    "STRICT ZERO-HALLUCINATION & SOURCE LOCKING RULES:\n"
-                    "1. ZERO HALLUCINATION: Extract ONLY genuine, currently active job postings that are explicitly mentioned in the provided search results. If only 3 or 5 real job circulars exist in the sources, return ONLY those 3 or 5—NEVER invent, hallucinate, extrapolate, or synthesize extra jobs.\n"
-                    "2. DISCARD NON-JOBS: Do NOT extract generic blog articles, salary survey guides, resume writing tips, tutorial landing pages, or category homepages without a specific open role.\n"
-                    "3. SOURCE ID LOCKING: For each extracted job, you MUST set 'source_id' to the EXACT integer ID [Source ID: X] from which the job was found.\n"
-                    "4. PLATFORM CLASSIFICATION: Classify 'sourcePlatform' accurately from the domain (e.g. 'Company Career Portal', 'LinkedIn', 'Bdjobs', 'Indeed', 'Glassdoor', 'Social Media Post (Facebook/X)').\n"
-                    "5. FULL ROLE SPECIFICATIONS: In 'description', extract the full role overview, core responsibilities, and required qualifications from the source text (minimum 150-250 words)."
+                    "Extract ONLY genuine, currently open job postings explicitly present in the provided numbered Tavily sources.\n"
+                    "STRICT RULES:\n"
+                    "1. ZERO HALLUCINATION: Never invent or extrapolate extra jobs or locations.\n"
+                    "2. SOURCE ID LOCKING: Set 'source_id' to the EXACT integer [Source ID: X].\n"
+                    "3. ACCURATE LOCATION: Copy the exact city/state/country stated in the source.\n"
+                    "4. PLATFORM CLASSIFICATION: Classify 'sourcePlatform' accurately from the domain."
                 )
 
                 user_prompt = (
-                    f"Candidate Target Role: {target_role}\n"
-                    f"Candidate Core Skills: {top_skills}\n"
-                    f"Candidate Education: {clean_cv.get('education')}\n"
-                    f"Candidate Location: {req.filters.city or clean_cv.get('location') or 'Bangladesh'}\n\n"
+                    f"Target Role: {target_role}\n"
+                    f"Skills: {top_skills}\n"
+                    f"Strict Target Location: {location_query}\n\n"
                     f"=== VERIFIED NUMBERED SEARCH SOURCES ({query}) ===\n"
                     f"{search_context}\n\n"
                     "Extract the structured RawExtractedJobsList now."
@@ -496,57 +784,50 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 extracted_response: RawExtractedJobsList = await asyncio.wait_for(
                     structured_llm.ainvoke([
                         {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt}
+                        {"role": "user", "content": user_prompt},
                     ]),
-                    timeout=20.0
+                    timeout=20.0,
                 )
 
                 if extracted_response and extracted_response.jobs:
-                    # Deterministic Python URL Enforcement (lock applyUrl to verified_url_map)
                     grounded_jobs: List[RawExtractedJob] = []
                     for job in extracted_response.jobs:
                         if job.source_id not in verified_url_map:
-                            print(f"[JobSearch] Discarded ungrounded job (invalid source_id {job.source_id}): {job.title}")
                             continue
-
                         exact_url = verified_url_map[job.source_id]
                         domain = extract_domain_hostname(exact_url)
                         platform = classify_platform(domain, job.sourcePlatform or job.source)
-
                         job.applyUrl = exact_url
                         job.domainHostname = domain
                         job.sourcePlatform = platform
                         job.source = platform
                         grounded_jobs.append(job)
 
-                    # Lightweight Async HTTP Reachability Check (Filter out dead 404 links)
                     if grounded_jobs:
                         async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as http_client:
                             reachability_results = await asyncio.gather(
                                 *[check_url_reachability(j.applyUrl, http_client) for j in grounded_jobs],
-                                return_exceptions=True
+                                return_exceptions=True,
                             )
-
                         for j, is_reachable in zip(grounded_jobs, reachability_results):
                             if is_reachable is True:
                                 raw_jobs.append(j)
-                            else:
-                                print(f"[JobSearch] Discarded dead 404/410 circular link: {j.title} ({j.applyUrl})")
 
         except Exception as e:
-            print(f"[JobSearch] Live search notice: {e}. Utilizing verified fallback circulars.")
-            raw_jobs = _generate_fallback_jobs(req)
+            print(f"[JobSearch] Live search notice: {e}")
         finally:
             if tavily_client:
                 try:
                     await tavily_client.close()
                 except Exception:
                     pass
-    else:
-        raw_jobs = _generate_fallback_jobs(req)
 
-    if not raw_jobs:
-        raw_jobs = _generate_fallback_jobs(req)
+    if not used_live_source and not raw_jobs:
+        raw_jobs = _generate_offline_jobs(req)
+
+    # Strict Post-Scrape Filtering (never fall back to unfiltered jobs if strict filter matches 0!)
+    if req.useFilters:
+        raw_jobs = [rj for rj in raw_jobs if matches_strict_filters(rj, req)]
 
     # Step 3: Run Auto-ML Guard Fraud Verification on Every Discovered Job
     live_items: List[LiveJobItem] = []
@@ -560,7 +841,7 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
             location=rj.location,
             salary=rj.salary,
             applyUrl=rj.applyUrl,
-            description=rj.description
+            description=rj.description,
         )
         fraud_verdict = evaluate_job_fraud(fraud_req)
 
@@ -571,10 +852,12 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
 
         domain = rj.domainHostname or extract_domain_hostname(rj.applyUrl)
         platform = rj.sourcePlatform or classify_platform(domain, rj.source)
+        match_eval = compute_job_cv_match(cv=req.cv, job=rj, filters=req.filters)
+        dynamic_score = match_eval["cvMatchScore"]
 
         live_items.append(
             LiveJobItem(
-                id=f"job-{idx + 1}-{int(abs(hash(rj.title + rj.company)) % 100000)}",
+                id=f"job-{idx + 1}-{int(abs(hash(rj.title + rj.company + rj.location)) % 100000)}",
                 source_id=getattr(rj, "source_id", idx),
                 title=rj.title,
                 company=rj.company,
@@ -586,22 +869,30 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 sourcePlatform=platform,
                 domainHostname=domain,
                 applyUrl=rj.applyUrl,
-                cvMatchScore=rj.cvMatchScore or 90,
+                cvMatchScore=dynamic_score,
+                matchScore=dynamic_score,
+                matchedSkills=match_eval["matchedSkills"],
+                missingSkills=match_eval["missingSkills"],
                 fraudProbability=fraud_verdict.fraudProbability,
                 safetyStatus=fraud_verdict.safetyStatus,
                 modelSource=fraud_verdict.modelSource,
                 riskSignals=fraud_verdict.riskSignals,
-                description=rj.description
+                description=rj.description,
             )
         )
 
-    # Sort descending by cvMatchScore
-    live_items.sort(key=lambda j: j.cvMatchScore, reverse=True)
+    # Sort descending by dynamic match_score, prioritizing Verified Safe listings
+    live_items.sort(
+        key=lambda j: (1 if j.safetyStatus == "Verified Safe" else 0, j.cvMatchScore or 0),
+        reverse=True,
+    )
 
     return LiveJobsSearchResponse(
         jobs=live_items,
         totalFound=len(live_items),
         verifiedSafeCount=verified_safe_count,
         flaggedCount=flagged_count,
-        queryUsed=query
+        queryUsed=query,
+        appliedLocation=location_query,
+        countryIndeed=country_indeed,
     )

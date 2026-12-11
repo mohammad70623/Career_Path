@@ -7,20 +7,12 @@ import {
   ShieldCheck,
   Milestone,
   Send,
-  MessagesSquare,
-  Radar,
   LogOut,
   Sparkles
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-const NAV_ITEMS = [
-  {
-    to: '/',
-    label: 'Dashboard',
-    icon: LayoutDashboard,
-    end: true
-  },
+const BASE_NAV_ITEMS = [
   {
     to: '/my-cv',
     label: 'My CV',
@@ -45,16 +37,6 @@ const NAV_ITEMS = [
     to: '/applications',
     label: 'Applications',
     icon: Send
-  },
-  {
-    to: '/interview',
-    label: 'Mock Interview',
-    icon: MessagesSquare
-  },
-  {
-    to: '/radar-progress',
-    label: 'Radar & Progress',
-    icon: Radar
   }
 ];
 
@@ -63,9 +45,17 @@ export const Sidebar = () => {
   const { user, hasTrustedDeviceSession, logout } = useAuth();
   const isAdmin = user?.role === 'admin';
 
-  const navItems = NAV_ITEMS.map((item) =>
-    item.to === '/' && isAdmin ? { ...item, label: 'Admin Dashboard' } : item
-  );
+  const navItems = isAdmin
+    ? [
+        {
+          to: '/admin',
+          label: 'Admin Dashboard',
+          icon: LayoutDashboard,
+          end: true
+        },
+        ...BASE_NAV_ITEMS
+      ]
+    : BASE_NAV_ITEMS;
 
   const handleLogout = () => {
     logout();
@@ -73,7 +63,7 @@ export const Sidebar = () => {
   };
 
   return (
-    <aside className="w-64 h-screen sticky top-0 flex flex-col justify-between bg-base-200 border-r border-base-300 select-none z-20">
+    <aside className="no-print w-64 h-screen sticky top-0 flex flex-col justify-between bg-base-200 border-r border-base-300 select-none z-20">
       {/* Top Header / Branding */}
       <div className="flex flex-col min-h-0">
         <div className="h-20 flex items-center px-6 border-b border-base-300 shrink-0">
