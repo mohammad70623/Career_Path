@@ -165,7 +165,7 @@ export const initialJobFilters = {
   jobType: 'All',
   employment: 'All',
   experience: 'All',
-  industry: 'IT & Software',
+  industry: 'All',
   salary: 'Any Salary',
   workAuth: 'Any'
 };

@@ -510,6 +510,20 @@ class LiveJobItem(BaseModel):
     modelSource: Optional[str] = Field(default="Custom ML Guard (fake_job_models.joblib)", description="ML Guard model name or ensemble description")
     riskSignals: Optional[List[Any]] = Field(default_factory=list, description="Trust and risk indicators (strings or {text, type} dicts)")
     description: Optional[str] = Field(default="", description="Comprehensive job overview, role specifications, core responsibilities, and required qualifications")
+    full_description: Optional[str] = Field(default="", description="Enriched full job overview combining source text and structured role specifications")
+    roleSummary: Optional[str] = Field(default="", description="Concise 2-3 sentence executive role summary")
+    responsibilities: List[str] = Field(default_factory=list, description="Structured bullet list of key role responsibilities")
+    qualifications: List[str] = Field(default_factory=list, description="Structured bullet list of role qualifications and experience requirements")
+    requiredSkills: List[str] = Field(default_factory=list, description="Normalized list of required skills and tools")
+    workMode: Optional[str] = Field(default="", description="Normalized work mode (Remote, Hybrid, On-site)")
+    employmentType: Optional[str] = Field(default="", description="Normalized employment type (Full-time, Part-time, Contract, Internship)")
+    industry: Optional[str] = Field(default="", description="Detected job industry sector")
+    normalizedRole: Optional[str] = Field(default="", description="Optional normalized role title when circular headline has extra tags")
+    deadline_date: Optional[str] = Field(default="", description="Canonical active application deadline in ISO YYYY-MM-DD format")
+    deadline: Optional[str] = Field(default="", description="Canonical formatted application deadline e.g. Dec 28, 2026")
+    deadlineLabel: Optional[str] = Field(default="", description="Alias for formatted deadline e.g. Dec 28, 2026")
+    applicationDeadline: Optional[str] = Field(default="", description="Alias for deadline_date in ISO YYYY-MM-DD format")
+    applicationDeadlineLabel: Optional[str] = Field(default="", description="Alias for formatted deadline e.g. Dec 28, 2026")
 
     @model_validator(mode="before")
     @classmethod
@@ -518,16 +532,19 @@ class LiveJobItem(BaseModel):
             for field in (
                 "id", "title", "company", "location", "salary", "jobType",
                 "postedAt", "source", "sourcePlatform", "domainHostname",
-                "applyUrl", "safetyStatus", "modelSource", "description"
+                "applyUrl", "safetyStatus", "modelSource", "description",
+                "full_description", "roleSummary", "workMode", "employmentType",
+                "industry", "normalizedRole", "deadline_date", "deadline", "deadlineLabel",
+                "applicationDeadline", "applicationDeadlineLabel",
             ):
                 if data.get(field) is None:
                     data[field] = ""
-            if data.get("riskSignals") is None:
-                data["riskSignals"] = []
-            if data.get("matchedSkills") is None:
-                data["matchedSkills"] = []
-            if data.get("missingSkills") is None:
-                data["missingSkills"] = []
+            for list_field in (
+                "riskSignals", "matchedSkills", "missingSkills",
+                "responsibilities", "qualifications", "requiredSkills",
+            ):
+                if data.get(list_field) is None:
+                    data[list_field] = []
             if data.get("fraudProbability") is None:
                 data["fraudProbability"] = 5
         return data
@@ -563,6 +580,14 @@ class RawExtractedJob(BaseModel):
     domainHostname: str = Field(default="", description="Clean domain name of the job listing source")
     applyUrl: str = Field(default="", description="Direct link or corporate portal URL")
     description: str = Field(default="", description="Comprehensive job description including role overview, core responsibilities, qualifications, and tech stack")
+    summary: Optional[str] = Field(default="", description="Concise 2-3 sentence role overview extracted from source")
+    responsibilities: Optional[List[str]] = Field(default_factory=list, description="Key responsibilities extracted from source")
+    qualifications: Optional[List[str]] = Field(default_factory=list, description="Qualifications and requirements extracted from source")
+    required_skills: Optional[List[str]] = Field(default_factory=list, description="Required technical or domain skills extracted from source")
+    workMode: Optional[str] = Field(default="", description="Explicit work mode if stated: Remote, Hybrid, or On-site")
+    employmentType: Optional[str] = Field(default="", description="Explicit employment type if stated: Full-time, Part-time, Contract, or Internship")
+    industry: Optional[str] = Field(default="", description="Detected industry sector for this posting")
+    applicationDeadline: Optional[str] = Field(default="", description="Explicit closing date or application deadline if stated (YYYY-MM-DD or readable date)")
     cvMatchScore: Optional[int] = Field(default=None, description="Optional raw relevance score (overridden by dynamic job matcher)")
 
 class RawExtractedJobsList(BaseModel):

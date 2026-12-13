@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-03",
+  "created": "2026-12-13",
   "python_version": "3.13.18",
   "scikit_learn_version": "1.6.1",
   "model": "TF-IDF (skills, degrees, responsibilities) + Logistic Regression (C=10, balanced)",
@@ -76,31 +76,31 @@
   "held_out_test_metrics": [
     {
       "model": "Logistic Regression",
-      "top1_acc": 0.6348,
-      "top3_acc": 0.8555,
-      "top5_acc": 0.9316,
-      "macro_f1": 0.6091
+      "top1_acc": 0.6191,
+      "top3_acc": 0.8535,
+      "top5_acc": 0.916,
+      "macro_f1": 0.5959
     },
     {
       "model": "Linear SVM",
       "top1_acc": 0.6152,
       "top3_acc": 0.8418,
-      "top5_acc": 0.9082,
-      "macro_f1": 0.5752
+      "top5_acc": 0.8965,
+      "macro_f1": 0.5761
     },
     {
       "model": "kNN (cosine)",
-      "top1_acc": 0.5645,
+      "top1_acc": 0.5781,
       "top3_acc": 0.7539,
-      "top5_acc": 0.7988,
-      "macro_f1": 0.5293
+      "top5_acc": 0.8047,
+      "macro_f1": 0.5421
     },
     {
       "model": "Complement NB",
-      "top1_acc": 0.5625,
-      "top3_acc": 0.7812,
-      "top5_acc": 0.8574,
-      "macro_f1": 0.5088
+      "top1_acc": 0.5684,
+      "top3_acc": 0.791,
+      "top5_acc": 0.8652,
+      "macro_f1": 0.5122
     }
   ]
 }

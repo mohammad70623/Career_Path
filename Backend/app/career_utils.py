@@ -7,7 +7,9 @@ import joblib
 import numpy as np
 from scipy.sparse import hstack
 
-MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "career_model.joblib")
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_SAVED_MODEL_FILE = os.path.join(os.path.dirname(_THIS_DIR), "saved_models", "career_model.joblib")
+MODEL_FILE = _SAVED_MODEL_FILE if os.path.exists(_SAVED_MODEL_FILE) else os.path.join(_THIS_DIR, "career_model.joblib")
 COL_MAP = {"skills": "extracted_skills", "edu": "education_degree", "resp": "core_responsibilities"}
 
 SKILL_ALIASES = {

@@ -125,7 +125,9 @@ export const CareerPathsPage = () => {
           .join(', ') + (jobFilters.region && jobFilters.region !== 'All Regions' ? ` (${jobFilters.region})` : '');
   const marketInsight =
     careerTrajectories?.marketInsight ||
-    `Active hiring demand observed in ${targetLocationSummary || 'Global'} for ${jobFilters.industry} specialists.`;
+    `Active hiring demand observed in ${targetLocationSummary || 'Global'} for ${
+      jobFilters.industry && jobFilters.industry !== 'All' ? jobFilters.industry : 'all-industry'
+    } specialists.`;
 
   // Compute category counts for filter pills
   const trackCounts = useMemo(() => {

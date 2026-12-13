@@ -19,11 +19,12 @@ import {
   Share2,
   Globe,
   Copy,
-  Zap
+  Zap,
+  Calendar
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../../context/CareerContext';
-import { getMatchBadgeMeta, hasMeaningfulCvData } from '../../services/api';
+import { formatJobDeadline, getMatchBadgeMeta, hasMeaningfulCvData, resolveActiveJobDeadline } from '../../services/api';
 
 export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
   const { cvData, saveJobToApplications, isJobSaved } = useCareer();
@@ -62,8 +63,78 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
     }
   };
 
+  const derivePlatformLabel = (domainStr, sourcePlatform, sourceFallback) => {
+    const candidate = (sourcePlatform || sourceFallback || '').trim();
+    const d = (domainStr || '').toLowerCase();
+    if (d.includes('linkedin') || candidate.toLowerCase().includes('linkedin')) return 'LinkedIn';
+    if (d.includes('bdjobs') || candidate.toLowerCase().includes('bdjobs')) return 'Bdjobs';
+    if (d.includes('indeed') || candidate.toLowerCase().includes('indeed')) return 'Indeed';
+    if (d.includes('glassdoor') || candidate.toLowerCase().includes('glassdoor')) return 'Glassdoor';
+    if (d.includes('t.me') || d.includes('telegram')) return 'Telegram Channel';
+    if (d.includes('wa.me') || d.includes('whatsapp')) return 'WhatsApp Outreach';
+    if (['greenhouse.io', 'lever.co', 'workday', 'smartrecruiters', 'ashbyhq', 'jobvite'].some((ats) => d.includes(ats))) {
+      return 'Company ATS Portal';
+    }
+    if (candidate) return candidate;
+    return domainStr ? 'Company Career Portal' : 'Direct Portal';
+  };
+
+  const deriveWorkModeDisplay = (jobObj) => {
+    const explicitMode = (jobObj.workMode || '').trim();
+    const explicitEmp = (jobObj.employmentType || '').trim();
+    const rawType = (jobObj.jobType || '').trim();
+    const blob = `${explicitMode} ${rawType} ${jobObj.location || ''} ${jobObj.title || ''} ${(jobObj.description || '').slice(0, 300)}`.toLowerCase();
+
+    const detectedMode =
+      explicitMode ||
+      (blob.includes('hybrid')
+        ? 'Hybrid'
+        : blob.includes('remote') || blob.includes('work from home')
+        ? 'Remote'
+        : blob.includes('on-site') || blob.includes('onsite')
+        ? 'On-site'
+        : 'On-site');
+
+    const detectedEmp =
+      explicitEmp ||
+      (blob.includes('intern')
+        ? 'Internship'
+        : blob.includes('part-time') || blob.includes('part time')
+        ? 'Part-time'
+        : blob.includes('contract')
+        ? 'Contract'
+        : 'Full-time');
+
+    if (rawType) {
+      const lowRaw = rawType.toLowerCase();
+      if (lowRaw.includes(detectedMode.toLowerCase()) && lowRaw.includes(detectedEmp.toLowerCase())) {
+        return rawType;
+      }
+      if (lowRaw.includes(detectedMode.toLowerCase())) {
+        return `${detectedEmp} • ${rawType}`;
+      }
+      if (lowRaw.includes(detectedEmp.toLowerCase())) {
+        return `${rawType} • ${detectedMode}`;
+      }
+    }
+    return `${detectedEmp} • ${detectedMode}`;
+  };
+
   const domain = job.domainHostname || getDomainFromUrl(job.applyUrl);
-  const platform = job.sourcePlatform || job.source || 'Company Career Portal';
+  const platform = derivePlatformLabel(domain, job.sourcePlatform, job.source);
+  const workModeDisplay = deriveWorkModeDisplay(job);
+  const locationDisplay = (job.location || '').trim() || 'Global Hub';
+  const compensationDisplay = (job.salary || '').trim() || 'Competitive Market Rate';
+  const deadlineLabel =
+    job.deadline ||
+    job.deadlineLabel ||
+    job.applicationDeadlineLabel ||
+    formatJobDeadline(job.deadline_date || job.applicationDeadline) ||
+    resolveActiveJobDeadline(job).label;
+  const normalizedRole =
+    job.normalizedRole && job.normalizedRole.trim().toLowerCase() !== (job.title || '').trim().toLowerCase()
+      ? job.normalizedRole.trim()
+      : '';
 
   const rawStatus = (job.safetyStatus || '').toLowerCase();
   const isSafe = rawStatus.includes('safe');
@@ -120,6 +191,83 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
       })
     : [];
 
+  // Build structured Role Overview, Key Responsibilities, Qualifications & Skills, and Work Details
+  const buildStructuredOverview = () => {
+    const rawDesc = (job.description || '').replace(/\s+/g, ' ').trim();
+    const matched = Array.isArray(job.matchedSkills) ? job.matchedSkills : [];
+    const missing = Array.isArray(job.missingSkills) ? job.missingSkills : [];
+    const reqSkills = Array.from(
+      new Set([...(Array.isArray(job.requiredSkills) ? job.requiredSkills : []), ...matched, ...missing].filter(Boolean))
+    );
+
+    const roleSummary =
+      (job.roleSummary || '').trim() ||
+      (rawDesc.length >= 120
+        ? rawDesc
+        : isScam
+        ? `${rawDesc || `${job.title} listing from ${job.company}.`} Automated ML Guard screening flagged unverified recruitment patterns on this posting—verify corporate legitimacy independently before proceeding.`
+        : `${job.company || 'This employer'} is hiring for a ${job.title} (${workModeDisplay}) in ${locationDisplay}${job.industry ? ` within the ${job.industry} sector` : ''}. ${rawDesc}${reqSkills.length > 0 ? ` Key focus areas include ${reqSkills.slice(0, 4).join(', ')}.` : ''}`.trim());
+
+    let responsibilities = Array.isArray(job.responsibilities)
+      ? job.responsibilities.filter((r) => typeof r === 'string' && r.trim())
+      : [];
+    if (responsibilities.length === 0) {
+      const sentences = rawDesc
+        .split(/(?<=[.!?])\s+|\s*[\n•]\s*/)
+        .map((s) => s.replace(/^[\s•-]+|\s+$/g, ''))
+        .filter((s) => s.length > 20);
+      responsibilities = sentences.filter(
+        (s) => !/(year|degree|bachelor|master|experience|proficient|must have|permit|residency|visa|salary|certified)/i.test(s)
+      );
+      if (responsibilities.length < 3 && !isScam) {
+        const focus = reqSkills.length > 0 ? reqSkills.slice(0, 3).join(', ') : 'domain best practices';
+        const defaults = [
+          `Deliver core ${job.title} objectives and operational workflows utilizing ${focus}.`,
+          `Partner with cross-functional teams at ${job.company || 'the organization'} to track milestones, documentation, and reporting.`,
+          `Uphold quality standards and compliance across ${workModeDisplay.toLowerCase()} collaboration channels.`
+        ];
+        defaults.forEach((d) => {
+          if (responsibilities.length < 4 && !responsibilities.includes(d)) responsibilities.push(d);
+        });
+      } else if (isScam && responsibilities.length < 2) {
+        const advisory = 'ML Guard advises confirming official employer registration before sharing personal documents or sending any fees.';
+        if (!responsibilities.includes(advisory)) responsibilities.push(advisory);
+      }
+    }
+
+    let qualifications = Array.isArray(job.qualifications)
+      ? job.qualifications.filter((q) => typeof q === 'string' && q.trim())
+      : [];
+    if (qualifications.length === 0) {
+      const sentences = rawDesc
+        .split(/(?<=[.!?])\s+|\s*[\n•]\s*/)
+        .map((s) => s.replace(/^[\s•-]+|\s+$/g, ''))
+        .filter((s) => s.length > 15);
+      qualifications = sentences.filter((s) =>
+        /(year|degree|bachelor|master|experience|proficient|permit|residency|visa|certified)/i.test(s)
+      );
+      if (qualifications.length < 2 && !isScam) {
+        if (reqSkills.length > 0) {
+          qualifications.push(`Demonstrated experience with ${reqSkills.slice(0, 5).join(', ')}.`);
+        }
+        qualifications.push(`Academic foundation or applied experience aligned with ${job.title} responsibilities.`);
+        qualifications.push(`Work authorization and availability for ${locationDisplay} (${workModeDisplay}).`);
+      } else if (isScam && qualifications.length === 0) {
+        qualifications.push('Unverified listing — no legitimate corporate qualification standards verified.');
+      }
+    }
+
+    return {
+      roleSummary,
+      responsibilities: responsibilities.slice(0, 6),
+      qualifications: qualifications.slice(0, 5),
+      reqSkills: reqSkills.slice(0, 10),
+      rawDesc
+    };
+  };
+
+  const structuredOverview = buildStructuredOverview();
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-xs animate-fadeIn">
       {/* Main Slide-Over / Modal Card */}
@@ -154,12 +302,17 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
               )}
 
               <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-50 text-gray-600 border border-gray-200">
-                {job.jobType || 'Full-time'}
+                {workModeDisplay}
               </span>
 
-              <span className="inline-flex items-center gap-1 text-xs text-gray-400 font-medium">
+              <span className="inline-flex items-center gap-1 text-xs text-gray-500 font-medium">
                 <Clock className="w-3.5 h-3.5" />
                 {job.postedAt || 'Recently'}
+              </span>
+
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-200">
+                <Calendar className="w-3 h-3 text-gray-500" />
+                Deadline: {deadlineLabel}
               </span>
             </div>
 
@@ -191,12 +344,19 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
 
           {/* Job Title & Company Coordinates */}
           <div className="space-y-1.5 pt-1">
-            <h2
-              id="job-details-title"
-              className="text-xl sm:text-2xl font-bold text-gray-900 leading-snug tracking-tight"
-            >
-              {job.title}
-            </h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2
+                id="job-details-title"
+                className="text-xl sm:text-2xl font-bold text-gray-900 leading-snug tracking-tight wrap-break-word"
+              >
+                {job.title}
+              </h2>
+              {normalizedRole && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-gray-100 text-gray-700 border border-gray-200">
+                  Normalized Role: {normalizedRole}
+                </span>
+              )}
+            </div>
 
             <div className="flex items-center gap-4 text-xs sm:text-sm text-gray-600 flex-wrap pt-0.5">
               <span className="font-semibold text-gray-900 flex items-center gap-1.5">
@@ -205,12 +365,12 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
               </span>
               <span className="flex items-center gap-1 text-gray-500">
                 <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                {job.location}
+                {locationDisplay}
               </span>
-              {job.salary && (
+              {compensationDisplay && (
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200 text-xs">
-                  <DollarSign className="w-3 h-3" />
-                  {job.salary}
+                  <DollarSign className="w-3 h-3 shrink-0" />
+                  <span className="wrap-break-word">{compensationDisplay}</span>
                 </span>
               )}
             </div>
@@ -257,137 +417,80 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
             </div>
           </div>
 
-          {/* ML Guard Security Audit Banner */}
+          {/* Compact Safety Status Summary */}
           <div
-            className={`p-4 sm:p-5 rounded-2xl border transition-all ${
+            className={`px-4 py-3 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
               isSafe
-                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
                 : isScam
-                ? 'bg-rose-50/90 border-rose-300 text-rose-950'
-                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                ? 'bg-rose-50/80 border-rose-300 text-rose-900'
+                : 'bg-amber-50/70 border-amber-200 text-amber-900'
             }`}
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-                    isSafe
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : isScam
-                      ? 'bg-rose-100 text-rose-700 animate-pulse'
-                      : 'bg-amber-100 text-amber-700'
-                  }`}
-                >
-                  {isSafe ? (
-                    <ShieldCheck className="w-6 h-6" />
-                  ) : isScam ? (
-                    <ShieldAlert className="w-6 h-6" />
-                  ) : (
-                    <AlertTriangle className="w-6 h-6" />
-                  )}
-                </div>
-
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider block">
-                      {isSafe
-                        ? 'Verified Safe Listing'
-                        : isScam
-                        ? 'High Scam Risk Warning'
-                        : 'Caution / Unverified Entity'}
-                    </span>
-                    <span className="badge badge-2xs font-mono text-[10px] bg-white/80 border border-black/10">
-                      {trustRating}% Trust Rating
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-gray-600 mt-0.5 font-mono">
-                    Audited by: {job.modelSource || 'Custom ML Guard (fake_job_models.joblib)'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-left sm:text-right">
-                <span className="text-2xl font-bold tracking-tight block">
-                  {fraudProb}%
-                </span>
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-                  Fraud Probability
-                </span>
-              </div>
-            </div>
-
-            {/* Explainable ML Risk & Trust Signals */}
-            <div className="pt-3 space-y-2">
-              <span className="text-xs font-bold text-gray-800 uppercase tracking-wider block">
-                Explainable ML Risk & Trust Diagnostics ({signals.length}):
-              </span>
-
-              {signals.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {signals.map((sig, idx) => {
-                    const isRisk = sig.type === 'risk';
-                    return (
-                      <div
-                        key={idx}
-                        className={`flex items-start gap-2 p-2.5 rounded-xl text-xs leading-relaxed border ${
-                          isRisk
-                            ? 'bg-rose-100/70 text-rose-900 border-rose-200'
-                            : 'bg-emerald-100/70 text-emerald-900 border-emerald-200'
-                        }`}
-                      >
-                        {isRisk ? (
-                          <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                        )}
-                        <span className="font-medium">{sig.text}</span>
-                      </div>
-                    );
-                  })}
-                </div>
+            <div className="flex items-center gap-2.5">
+              {isSafe ? (
+                <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+              ) : isScam ? (
+                <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
               ) : (
-                <p className="text-xs text-gray-500 italic">
-                  Standard corporate posting signatures detected. No anomalous indicators found.
-                </p>
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
               )}
+              <span className="text-xs font-bold uppercase tracking-wider">
+                {isSafe
+                  ? 'Verified Safe'
+                  : isScam
+                  ? 'High Scam Risk'
+                  : 'Caution / Unverified'}
+              </span>
             </div>
+
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                isSafe
+                  ? 'bg-white text-emerald-800 border-emerald-200'
+                  : isScam
+                  ? 'bg-white text-rose-800 border-rose-200'
+                  : 'bg-white text-amber-800 border-amber-200'
+              }`}
+            >
+              Fraud Risk: {fraudProb}%
+            </span>
           </div>
 
           {/* Quick Specifications Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-100 min-w-0">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
                 Work Mode
               </span>
-              <span className="text-xs font-bold text-gray-900 mt-0.5 block">
-                {job.jobType || 'Full-time'}
+              <span className="text-xs font-bold text-gray-900 mt-1 block whitespace-normal wrap-break-word leading-snug">
+                {workModeDisplay}
               </span>
             </div>
 
-            <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+            <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-100 min-w-0">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
                 Location
               </span>
-              <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={job.location}>
-                {job.location || 'Global Hub'}
+              <span className="text-xs font-bold text-gray-900 mt-1 block whitespace-normal wrap-break-word leading-snug">
+                {locationDisplay}
               </span>
             </div>
 
-            <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+            <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-100 min-w-0">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
                 Compensation
               </span>
-              <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={job.salary}>
-                {job.salary || 'Competitive'}
+              <span className="text-xs font-bold text-gray-900 mt-1 block whitespace-normal wrap-break-word leading-snug">
+                {compensationDisplay}
               </span>
             </div>
 
-            <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+            <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-100 min-w-0">
               <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block">
                 Platform
               </span>
-              <span className="text-xs font-bold text-gray-900 mt-0.5 block truncate" title={platform}>
+              <span className="text-xs font-bold text-gray-900 mt-1 block whitespace-normal wrap-break-word leading-snug">
                 {platform}
               </span>
             </div>
@@ -426,23 +529,113 @@ export const JobDetailsModal = ({ job, isOpen, onClose, onSmartApply }) => {
           )}
 
           {/* Complete Untruncated Job Post Content */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between pb-2 border-b border-gray-100">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between pb-2 border-b border-gray-100 flex-wrap gap-2">
               <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider flex items-center gap-2">
                 <Briefcase className="w-4 h-4 text-gray-500" />
                 Complete Job Overview & Role Specifications
               </h3>
               <span className="text-[11px] text-gray-500 font-mono">
-                Full Text Preserved
+                {job.industry || 'Structured Role Brief'}
               </span>
             </div>
 
-            <div className="p-5 rounded-2xl bg-gray-50/60 border border-gray-100 text-sm text-gray-800 font-normal leading-relaxed whitespace-pre-line select-text">
-              {job.description || (
-                <span className="text-gray-400 italic">
-                  No extended role description provided for this opening. Please visit the official application portal for full terms.
-                </span>
+            <div className="p-5 rounded-2xl bg-gray-50/70 border border-gray-100 text-sm text-gray-800 leading-relaxed space-y-5 select-text">
+              {/* 1. Role Summary / Overview */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                  Role Summary / Overview
+                </h4>
+                <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-line wrap-break-word">
+                  {structuredOverview.roleSummary}
+                </p>
+                {structuredOverview.rawDesc &&
+                  structuredOverview.rawDesc !== structuredOverview.roleSummary && (
+                    <p className="text-xs text-gray-600 leading-relaxed whitespace-pre-line wrap-break-word pt-1 border-t border-gray-200/70">
+                      <strong className="text-gray-700">Original Circular Text: </strong>
+                      {structuredOverview.rawDesc}
+                    </p>
+                  )}
+              </div>
+
+              {/* 2. Key Responsibilities */}
+              {structuredOverview.responsibilities.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-gray-200/70">
+                  <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                    Key Responsibilities
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1.5 text-sm text-gray-700 leading-relaxed">
+                    {structuredOverview.responsibilities.map((item, idx) => (
+                      <li key={`resp-${idx}`} className="wrap-break-word">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
+
+              {/* 3. Qualifications & Required Skills */}
+              {(structuredOverview.qualifications.length > 0 || structuredOverview.reqSkills.length > 0) && (
+                <div className="space-y-2.5 pt-3 border-t border-gray-200/70">
+                  <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                    Qualifications & Required Skills
+                  </h4>
+                  {structuredOverview.qualifications.length > 0 && (
+                    <ul className="list-disc pl-5 space-y-1.5 text-sm text-gray-700 leading-relaxed">
+                      {structuredOverview.qualifications.map((item, idx) => (
+                        <li key={`qual-${idx}`} className="wrap-break-word">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {structuredOverview.reqSkills.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {structuredOverview.reqSkills.map((sk) => (
+                        <span
+                          key={`req-sk-${sk}`}
+                          className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-white text-gray-800 border border-gray-200"
+                        >
+                          {sk}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 4. Compensation & Work Details */}
+              <div className="space-y-2 pt-3 border-t border-gray-200/70">
+                <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                  Compensation & Work Details
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-gray-700">
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200/80">
+                    <span className="font-semibold text-gray-500 block">Compensation</span>
+                    <span className="font-bold text-gray-900 wrap-break-word">{compensationDisplay}</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200/80">
+                    <span className="font-semibold text-gray-500 block">Work Mode & Schedule</span>
+                    <span className="font-bold text-gray-900 wrap-break-word">{workModeDisplay}</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200/80">
+                    <span className="font-semibold text-gray-500 block">Location</span>
+                    <span className="font-bold text-gray-900 wrap-break-word">{locationDisplay}</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200/80">
+                    <span className="font-semibold text-gray-500 block">Source Platform</span>
+                    <span className="font-bold text-gray-900 wrap-break-word">
+                      {platform}{domain ? ` (${domain})` : ''}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200/80 sm:col-span-2">
+                    <span className="font-semibold text-gray-500 block">Application Deadline</span>
+                    <span className="font-bold text-gray-900 wrap-break-word">
+                      Deadline: {deadlineLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

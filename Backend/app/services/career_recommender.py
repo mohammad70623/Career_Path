@@ -18,7 +18,7 @@ import numpy as np
 from scipy.sparse import hstack
 
 from app import career_utils as _career_utils_mod
-from app.career_utils import COL_MAP, SKILL_ALIASES, clean_cv_text, find_terms
+from app.career_utils import COL_MAP, SKILL_ALIASES, clean_cv_text, comma_tokenizer, find_terms
 from app.schemas import (
     CVProfile,
     CareerPathItem,
@@ -46,15 +46,23 @@ MODEL_CARD_PATH = SAVED_MODELS_DIR / "model_card.json"
 
 _cached_artifact: Optional[Dict[str, Any]] = None
 _cached_model_card: Optional[Dict[str, Any]] = None
+_cached_model_mtime: Optional[float] = None
 _model_loaded: bool = False
 
 
 def _load_career_model() -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """
-    Lazy-loads career_model.joblib and model_card.json once as a singleton.
+    Lazy-loads career_model.joblib and model_card.json as a singleton,
+    automatically reloading if career_model.joblib changes on disk.
     """
-    global _cached_artifact, _cached_model_card, _model_loaded
-    if _model_loaded and _cached_artifact is not None:
+    global _cached_artifact, _cached_model_card, _cached_model_mtime, _model_loaded
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Custom career model artifact not found at {MODEL_PATH}"
+        )
+
+    current_mtime = MODEL_PATH.stat().st_mtime
+    if _model_loaded and _cached_artifact is not None and _cached_model_mtime == current_mtime:
         return _cached_artifact, _cached_model_card
 
     if MODEL_CARD_PATH.exists():
@@ -65,15 +73,11 @@ def _load_career_model() -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
             print(f"[Career ML] Failed to read model_card.json: {exc}")
             _cached_model_card = None
 
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(
-            f"Custom career model artifact not found at {MODEL_PATH}"
-        )
-
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         _cached_artifact = joblib.load(MODEL_PATH)
 
+    _cached_model_mtime = current_mtime
     _model_loaded = True
     print(f"[Career ML] Successfully loaded {MODEL_FILENAME}")
     return _cached_artifact, _cached_model_card
@@ -606,7 +610,8 @@ def _compute_demand_level(prob: float, family: str, track_cat: str) -> str:
 
 def _extract_cv_features(cv: CVProfile, art: Dict[str, Any]) -> Tuple[List[str], List[str], List[str], str]:
     """
-    Transforms a CVProfile into exact cleaned feature blocks expected by career_model.joblib:
+    Transforms a CVProfile into exact cleaned feature blocks expected by career_model.joblib,
+    matching Colab's career_utils.predict_cv_text() pipeline:
     - matched vocab skills (`extracted_skills`)
     - candidate raw display skills
     - matched vocab degrees (`education_degree`)
@@ -614,17 +619,33 @@ def _extract_cv_features(cv: CVProfile, art: Dict[str, Any]) -> Tuple[List[str],
     """
     clean = cv.to_clean_text()
     raw_skills = cv.get_skills_list()
+    raw_text = (clean.get("rawText") or "").strip()
+
+    skill_vocab: List[str] = list(art["skill_vocab"])
+    degree_vocab: List[str] = list(art["degree_vocab"])
+
+    # When verbatim raw CV text from an uploaded file is available, feed it directly
+    # into clean_cv_text -> find_terms so TF-IDF vectors match Colab Gradio 1:1.
+    if len(raw_text) >= 50 or len(raw_text.split()) >= 15:
+        cleaned_full = clean_cv_text(raw_text)
+        skills_found = find_terms(cleaned_full, skill_vocab)
+        degrees_found = find_terms(cleaned_full, degree_vocab)
+        return skills_found, raw_skills, degrees_found, cleaned_full
+
+    # Fallback for manual CV builder profiles without an uploaded raw CV document:
+    target_role = (clean.get("targetRole") or "").strip()
+    if target_role.lower() == "professional specialist":
+        target_role = ""
 
     combined_text_raw = "\n".join(
         part for part in [
-            clean.get("targetRole", ""),
+            target_role,
             clean.get("summary", ""),
             clean.get("skills", ""),
             clean.get("experience", ""),
             clean.get("projects", ""),
             clean.get("certifications", ""),
             clean.get("education", ""),
-            clean.get("rawText", ""),
         ]
         if part
     )
@@ -632,39 +653,20 @@ def _extract_cv_features(cv: CVProfile, art: Dict[str, Any]) -> Tuple[List[str],
     if not cleaned_full:
         cleaned_full = "general professional specialist project analysis communication"
 
-    skill_vocab: List[str] = list(art["skill_vocab"])
-    degree_vocab: List[str] = list(art["degree_vocab"])
-
-    # Match skill_vocab terms across full cleaned CV text (with plural + alias matching)
     skills_found = find_terms(cleaned_full, skill_vocab)
     skills_found_set = set(skills_found)
 
-    # Also inspect explicit items in cv.skills in case punctuation differed
-    skill_vocab_set = set(skill_vocab)
+    # Check explicit cv.skills entries using word-boundary find_terms (never raw substring match)
     for raw_sk in raw_skills:
         sk_clean = clean_cv_text(raw_sk)
-        if sk_clean in skill_vocab_set and sk_clean not in skills_found_set:
-            skills_found.append(sk_clean)
-            skills_found_set.add(sk_clean)
-        else:
-            for vocab_term in skill_vocab:
-                names = [vocab_term] + SKILL_ALIASES.get(vocab_term, [])
-                if any(n in sk_clean for n in names) and vocab_term not in skills_found_set:
-                    skills_found.append(vocab_term)
-                    skills_found_set.add(vocab_term)
-
-    # Extract degrees primarily from education block, then supplement from CV summary/text
-    edu_clean = clean_cv_text(clean.get("education", ""))
-    degrees_found = find_terms(edu_clean, degree_vocab) if edu_clean else []
-    degrees_found_set = set(degrees_found)
-    for deg in find_terms(cleaned_full, degree_vocab):
-        # Guard against generic 'law' false positives outside formal education unless legal context is clear
-        if deg == "law" and "law" not in edu_clean and "llb" not in cleaned_full and "legal" not in cleaned_full:
+        if not sk_clean:
             continue
-        if deg not in degrees_found_set:
-            degrees_found.append(deg)
-            degrees_found_set.add(deg)
+        for vocab_term in find_terms(sk_clean, skill_vocab):
+            if vocab_term not in skills_found_set:
+                skills_found.append(vocab_term)
+                skills_found_set.add(vocab_term)
 
+    degrees_found = find_terms(cleaned_full, degree_vocab)
     return skills_found, raw_skills, degrees_found, cleaned_full
 
 

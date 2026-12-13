@@ -19,7 +19,8 @@ import {
   Eye,
   DollarSign,
   Globe,
-  Zap
+  Zap,
+  Calendar
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCareer } from '../context/CareerContext';
@@ -30,6 +31,8 @@ import { SmartApplyModal } from '../components/jobs/SmartApplyModal';
 import {
   getMatchBadgeMeta,
   hasMeaningfulCvData,
+  isJobDeadlineExpired,
+  resolveActiveJobDeadline,
   searchLiveJobsWithGuard
 } from '../services/api';
 import {
@@ -95,11 +98,29 @@ export const LiveJobsPage = () => {
   // Compute live telemetry metrics
   const hasCvLoaded = useMemo(() => hasMeaningfulCvData(cvData), [cvData]);
 
+  // Filter out any expired circulars and normalize single-source-of-truth deadline_date + deadline
+  const activeJobs = useMemo(() => {
+    return (liveJobs || [])
+      .filter((job) => !isJobDeadlineExpired(job))
+      .map((job) => {
+        if (job.deadline_date && job.deadline) return job;
+        const dl = resolveActiveJobDeadline(job);
+        return {
+          ...job,
+          deadline_date: dl.iso,
+          deadline: dl.label,
+          deadlineLabel: dl.label,
+          applicationDeadline: dl.iso,
+          applicationDeadlineLabel: dl.label
+        };
+      });
+  }, [liveJobs]);
+
   const telemetry = useMemo(() => {
-    const total = liveJobs.length;
-    const safeCount = liveJobs.filter((j) => j.safetyStatus === 'safe').length;
-    const flaggedCount = liveJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
-    const scoredJobs = liveJobs.filter((j) => j.cvMatchScore !== null && j.cvMatchScore !== undefined);
+    const total = activeJobs.length;
+    const safeCount = activeJobs.filter((j) => j.safetyStatus === 'safe').length;
+    const flaggedCount = activeJobs.filter((j) => j.safetyStatus === 'scam' || j.safetyStatus === 'warning').length;
+    const scoredJobs = activeJobs.filter((j) => j.cvMatchScore !== null && j.cvMatchScore !== undefined);
     const totalMatch = scoredJobs.reduce((acc, curr) => acc + Number(curr.cvMatchScore), 0);
     const avgMatch = scoredJobs.length > 0 ? Math.round(totalMatch / scoredJobs.length) : null;
 
@@ -109,11 +130,11 @@ export const LiveJobsPage = () => {
       flaggedCount,
       avgMatch
     };
-  }, [liveJobs]);
+  }, [activeJobs]);
 
   // Filter jobs by safety status and keyword
   const filteredJobs = useMemo(() => {
-    return liveJobs.filter((job) => {
+    return activeJobs.filter((job) => {
       // Safety Filter
       if (safetyFilter === 'safe' && job.safetyStatus !== 'safe') return false;
       if (safetyFilter === 'flagged' && job.safetyStatus === 'safe') return false;
@@ -132,7 +153,7 @@ export const LiveJobsPage = () => {
 
       return true;
     });
-  }, [liveJobs, safetyFilter, searchQuery]);
+  }, [activeJobs, safetyFilter, searchQuery]);
 
   // Re-fetch live jobs strictly matching active filters (never silently broadens on 0 results)
   const handleFetchLiveJobs = async (useFilters = true, { silentToast = false } = {}) => {
@@ -314,7 +335,7 @@ export const LiveJobsPage = () => {
                 : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
             }`}
           >
-            All Listings ({liveJobs.length})
+            All Listings ({activeJobs.length})
           </button>
           <button
             onClick={() => setSafetyFilter('safe')}
@@ -451,7 +472,7 @@ export const LiveJobsPage = () => {
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="space-y-1.5 flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-bold text-gray-900 leading-snug truncate" title={job.title}>
+                        <h3 className="text-base font-bold text-gray-900 leading-snug wrap-break-word" title={job.title}>
                           {job.title}
                         </h3>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-gray-700 bg-gray-100 border border-gray-200">
@@ -527,14 +548,15 @@ export const LiveJobsPage = () => {
                     </div>
                   </div>
 
-                  {/* Compensation & Model Tag Row */}
+                  {/* Compensation & Active Application Deadline Row */}
                   <div className="flex items-center justify-between gap-2 mt-2.5 pt-2.5 border-t border-gray-100 flex-wrap text-xs">
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-gray-100 text-gray-900 font-semibold text-xs">
                       <DollarSign className="w-3.5 h-3.5 text-gray-500" />
                       {job.salary || 'Competitive Market Rate'}
                     </span>
-                    <span className="text-[11px] font-mono text-gray-400">
-                      {job.modelSource || 'Custom ML Guard'}
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 bg-gray-50 px-2.5 py-0.5 rounded-md border border-gray-200">
+                      <Calendar className="w-3 h-3 text-gray-500" />
+                      <span>Deadline: {job.deadline}</span>
                     </span>
                   </div>
 

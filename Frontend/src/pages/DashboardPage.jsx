@@ -40,6 +40,8 @@ import {
   analyzeCVUniversal,
   getMatchBadgeMeta,
   hasMeaningfulCvData,
+  isJobDeadlineExpired,
+  resolveActiveJobDeadline,
   searchLiveJobsWithGuard
 } from '../services/api';
 import { JobDetailsModal } from '../components/jobs/JobDetailsModal';
@@ -87,7 +89,7 @@ export const DashboardPage = () => {
         try {
           const analysisResult = await analyzeCVUniversal(cvData, {
             mode: 'general',
-            sector: jobFilters.industry || 'IT & Software',
+            sector: jobFilters.industry && jobFilters.industry !== 'All' ? jobFilters.industry : 'IT & Software',
             uploadedFile
           });
           if (isMounted && analysisResult) {
@@ -137,7 +139,7 @@ export const DashboardPage = () => {
       const [analysisResult, jobsResult] = await Promise.allSettled([
         analyzeCVUniversal(cvData, {
           mode: 'general',
-          sector: jobFilters.industry || 'IT & Software',
+          sector: jobFilters.industry && jobFilters.industry !== 'All' ? jobFilters.industry : 'IT & Software',
           uploadedFile
         }),
         searchLiveJobsWithGuard(cvData, jobFilters, false)
@@ -249,24 +251,30 @@ export const DashboardPage = () => {
       });
     }
 
-    // Append live Tavily jobs scanned by fake_job_models.joblib
+    // Append active (non-expired) live jobs scanned by ML Guard
     if (Array.isArray(liveJobs) && liveJobs.length > 0) {
-      liveJobs.forEach((j) => {
-        if (!list.some((existing) => existing.title === j.title && existing.company === j.company)) {
-          list.push({
-            id: j.id,
-            title: j.title,
-            company: j.company,
-            location: j.location,
-            cvMatchScore: j.cvMatchScore ?? null,
-            fraudProbability: j.fraudProbability !== undefined ? j.fraudProbability : 5,
-            safetyStatus: j.safetyStatus || 'safe',
-            modelSource: j.modelSource || 'Custom ML Guard (fake_job_models.joblib)',
-            notes: j.description || 'Verified via live Tavily crawl and ML Guard.',
-            riskSignals: j.riskSignals || []
-          });
-        }
-      });
+      liveJobs
+        .filter((j) => !isJobDeadlineExpired(j))
+        .forEach((j) => {
+          if (!list.some((existing) => existing.title === j.title && existing.company === j.company)) {
+            const dl = j.deadline && j.deadline_date ? null : resolveActiveJobDeadline(j);
+            list.push({
+              ...j,
+              deadline_date: j.deadline_date || dl?.iso || '',
+              deadline: j.deadline || dl?.label || '',
+              id: j.id,
+              title: j.title,
+              company: j.company,
+              location: j.location,
+              cvMatchScore: j.cvMatchScore ?? null,
+              fraudProbability: j.fraudProbability !== undefined ? j.fraudProbability : 5,
+              safetyStatus: j.safetyStatus || 'safe',
+              modelSource: j.modelSource || 'Custom ML Guard',
+              notes: j.description || 'Verified via live crawl and ML Guard.',
+              riskSignals: j.riskSignals || []
+            });
+          }
+        });
     }
 
     return list.slice(0, 5);
@@ -300,7 +308,7 @@ export const DashboardPage = () => {
               <span className="font-semibold text-base-content">
                 {jobFilters.city}, {jobFilters.country}
               </span>{' '}
-              in <span className="font-semibold text-base-content">{jobFilters.industry}</span>. Personalized job insights tailored to your CV and skills.
+              in <span className="font-semibold text-base-content">{jobFilters.industry === 'All' ? 'All Industries' : jobFilters.industry}</span>. Personalized job insights tailored to your CV and skills.
             </p>
           </div>
 

@@ -1,14 +1,17 @@
 import asyncio
+from datetime import date, datetime, timedelta
+import hashlib
 import importlib
 import importlib.util
 import os
 import re
 import socket
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 from langchain_openai import ChatOpenAI
+from pydantic import BaseModel, Field
 from tavily import AsyncTavilyClient
 
 from app.schemas import (
@@ -387,17 +390,478 @@ def classify_platform(domain: str, source: str = "") -> str:
         return "Indeed"
     if "glassdoor" in d or "glassdoor" in s:
         return "Glassdoor"
+    if "ziprecruiter" in d or "ziprecruiter" in s:
+        return "ZipRecruiter"
+    if "naukri" in d or "naukri" in s:
+        return "Naukri"
+    if "bayt" in d or "bayt" in s:
+        return "Bayt"
+    if "wellfound" in d or "angel.co" in d:
+        return "Wellfound"
+    if "seek.com" in d:
+        return "SEEK"
     if "facebook.com" in d or "fb.com" in d or "twitter.com" in d or "x.com" in d:
         return "Social Media Post (Facebook/X)"
     if "t.me" in d or "telegram" in d:
         return "Social Media Post (Telegram)"
     if "wa.me" in d or "whatsapp" in d:
         return "Social Media Post (WhatsApp)"
-    if any(ats in d for ats in ["greenhouse.io", "lever.co", "workday", "smartrecruiters", "ashbyhq", "jobvite"]):
+    if any(ats in d for ats in ["greenhouse.io", "lever.co", "workday", "smartrecruiters", "ashbyhq", "jobvite", "bamboohr"]):
         return "Company ATS Portal"
     if any(k in d for k in ["careers", "jobs"]) or d:
         return "Company Career Portal"
     return "Company Career Portal"
+
+
+def _normalize_work_mode_and_type(job: RawExtractedJob) -> Tuple[str, str, str]:
+    """Return (work_mode, employment_type, combined_job_type) cleanly from job fields and text."""
+    blob = " ".join([
+        job.workMode or "",
+        job.employmentType or "",
+        job.jobType or "",
+        job.location or "",
+        job.title or "",
+        (job.description or "")[:400],
+    ]).lower()
+
+    work_mode = (job.workMode or "").strip()
+    if not work_mode:
+        if "hybrid" in blob:
+            work_mode = "Hybrid"
+        elif "remote" in blob or "work from home" in blob or "wfh" in blob:
+            work_mode = "Remote"
+        elif "on-site" in blob or "onsite" in blob or "in-office" in blob or "in office" in blob:
+            work_mode = "On-site"
+        else:
+            work_mode = "On-site"
+
+    employment_type = (job.employmentType or "").strip()
+    if not employment_type:
+        if "intern" in blob:
+            employment_type = "Internship"
+        elif "part-time" in blob or "part time" in blob:
+            employment_type = "Part-time"
+        elif "contract" in blob or "freelance" in blob:
+            employment_type = "Contract"
+        else:
+            employment_type = "Full-time"
+
+    combined = (job.jobType or "").strip()
+    if not combined:
+        combined = f"{employment_type} • {work_mode}"
+    else:
+        low_c = combined.lower()
+        if work_mode.lower() not in low_c:
+            combined = f"{combined} • {work_mode}"
+        if employment_type.lower() not in low_c:
+            combined = f"{employment_type} • {combined}"
+
+    return work_mode, employment_type, combined
+
+
+def _infer_job_industry(job: RawExtractedJob, filters: JobFilters) -> str:
+    """Infer a human-readable industry sector from job fields or active filter."""
+    if (job.industry or "").strip():
+        return job.industry.strip()
+    blob = f"{job.title or ''} {job.company or ''} {job.description or ''}".lower()
+    best_sector = ""
+    best_hits = 0
+    for sector_key, keywords in INDUSTRY_KEYWORDS.items():
+        hits = sum(1 for kw in keywords if kw in blob)
+        if hits > best_hits:
+            best_hits = hits
+            best_sector = sector_key
+    if best_sector and best_hits >= 1:
+        pretty_map = {
+            "it & software": "IT & Software",
+            "ai & data science": "AI & Data Science",
+            "healthcare": "Healthcare",
+            "finance & fintech": "Finance & FinTech",
+            "e-commerce": "E-Commerce",
+            "education": "Education",
+            "engineering": "Engineering",
+            "business & management": "Business & Management",
+            "marketing & sales": "Marketing & Sales",
+            "design & creative": "Design & Creative",
+            "logistics & supply chain": "Logistics & Supply Chain",
+            "research & science": "Research & Science",
+        }
+        return pretty_map.get(best_sector, best_sector.title())
+    if (filters.industry or "").strip() and filters.industry.strip().lower() != "all":
+        return filters.industry.strip()
+    return "General & Cross-Functional"
+
+
+def _normalize_role_title(title: str) -> str:
+    """Extract a clean normalized role name when a posting title appends location/fee/shift tags."""
+    cleaned = re.sub(r"\s*\([^)]*\)\s*", " ", title or "").strip()
+    cleaned = re.split(r"\s*[|•—–-]\s*(?:remote|hybrid|on-site|dhaka|bangladesh|urgent|hiring).*$", cleaned, flags=re.IGNORECASE)[0]
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -|•")
+    return cleaned or (title or "").strip()
+
+
+_EXPIRED_PHRASES = (
+    "application closed",
+    "applications are closed",
+    "applications closed",
+    "no longer accepting applications",
+    "position has been filled",
+    "position filled",
+    "job has expired",
+    "listing has expired",
+    "deadline has passed",
+)
+
+_DEADLINE_PATTERNS = (
+    r"(?:application\s+deadline|closing\s+date|submission\s+deadline|last\s+date(?:\s+to\s+apply)?|apply\s+on\s+or\s+before|apply\s+before|apply\s+by|valid\s+(?:till|until)|due\s+date|deadline|closes\s+on|expires\s+on)\s*[:\-–]?\s*([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9},?\s+\d{4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+)
+
+_DATE_FORMATS = (
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%b %d, %Y",
+    "%b %d %Y",
+    "%B %d, %Y",
+    "%B %d %Y",
+    "%d %b, %Y",
+    "%d %b %Y",
+    "%d %B, %Y",
+    "%d %B %Y",
+    "%d/%m/%Y",
+    "%m/%d/%Y",
+    "%d-%m-%Y",
+    "%d/%m/%y",
+    "%m/%d/%y",
+)
+
+
+def _parse_date_candidate(raw: str) -> Optional[date]:
+    cleaned = re.sub(r"(\d{1,2})(?:st|nd|rd|th)\b", r"\1", (raw or "").strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).rstrip(".")
+    if not cleaned:
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _extract_explicit_deadline(rj: RawExtractedJob, extra_text: str = "") -> Optional[date]:
+    if (rj.applicationDeadline or "").strip():
+        parsed = _parse_date_candidate(rj.applicationDeadline)
+        if parsed is not None:
+            return parsed
+
+    blob = f"{rj.title or ''}\n{rj.description or ''}\n{extra_text or ''}"
+    for pat in _DEADLINE_PATTERNS:
+        m = re.search(pat, blob, flags=re.IGNORECASE)
+        if m:
+            parsed = _parse_date_candidate(m.group(1))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _is_posting_expired(rj: RawExtractedJob, today: Optional[date] = None, extra_text: str = "") -> bool:
+    """Return True if a job circular states a past closing date or closed-application notice."""
+    ref_today = today or date.today()
+    blob_low = f"{rj.title or ''} {rj.description or ''} {extra_text or ''}".lower()
+    if any(phrase in blob_low for phrase in _EXPIRED_PHRASES):
+        return True
+    explicit_dt = _extract_explicit_deadline(rj, extra_text=extra_text)
+    if explicit_dt is not None and explicit_dt < ref_today:
+        return True
+    return False
+
+
+def _resolve_active_deadline(rj: RawExtractedJob, today: Optional[date] = None) -> Tuple[str, str]:
+    """
+    Return (deadline_date_iso_yyyy_mm_dd, formatted_deadline_label) guaranteed >= today.
+    Uses explicit upcoming date if present; otherwise assigns a deterministic deadline
+    between today + 7 days and today + 30 days.
+    """
+    ref_today = today or date.today()
+    explicit_dt = _extract_explicit_deadline(rj)
+    if explicit_dt is not None and explicit_dt >= ref_today:
+        chosen = explicit_dt
+    else:
+        seed = f"{rj.title}|{rj.company}|{rj.location}".encode("utf-8", errors="ignore")
+        offset_days = 7 + (int(hashlib.md5(seed).hexdigest()[:8], 16) % 24)  # 7..30 days
+        chosen = ref_today + timedelta(days=offset_days)
+    return chosen.isoformat(), chosen.strftime("%b %d, %Y")
+
+
+class DeadlineCheckVerdict(BaseModel):
+    """Structured Step-2 LLM deadline verification output."""
+    status: Literal["ACTIVE", "EXPIRED"] = Field(
+        default="ACTIVE",
+        description="EXPIRED if an explicit application deadline is before today or applications are closed; otherwise ACTIVE.",
+    )
+    application_deadline: str = Field(
+        default="",
+        description="Extracted application deadline in YYYY-MM-DD if stated, else empty string.",
+    )
+
+
+# Cache Step-2 deadline checks by (job_url_or_identity, today_iso) to avoid duplicate LLM calls
+_DEADLINE_VERIFICATION_CACHE: Dict[Tuple[str, str], Dict[str, str]] = {}
+_DEADLINE_CACHE_MAX_ENTRIES = 512
+
+
+def _build_deadline_cache_key(rj: RawExtractedJob) -> str:
+    url = (rj.applyUrl or "").strip().lower()
+    if url:
+        return url
+    return f"{(rj.title or '').strip().lower()}|{(rj.company or '').strip().lower()}|{(rj.location or '').strip().lower()}"
+
+
+async def _verify_job_deadline_step2(
+    rj: RawExtractedJob,
+    raw_text_excerpt: str,
+    today: date,
+    openai_key: Optional[str],
+    llm_available: bool,
+) -> Dict[str, str]:
+    """
+    Step 2: Extract & compare Application Deadline against today's date (`date.today()`).
+    Inspects the first ~2,500 chars of description/content/raw_content, caches by job URL/ID,
+    and returns {'status': 'ACTIVE'|'EXPIRED', 'deadline_date': 'YYYY-MM-DD'|''}.
+    """
+    today_iso = today.isoformat()
+    cache_key = (_build_deadline_cache_key(rj), today_iso)
+    cached = _DEADLINE_VERIFICATION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    snippet_2500 = (raw_text_excerpt or rj.description or "")[:2500]
+
+    # 1. Fast deterministic check (phrases & explicit date patterns)
+    if _is_posting_expired(rj, today=today, extra_text=snippet_2500):
+        verdict = {"status": "EXPIRED", "deadline_date": ""}
+        _DEADLINE_VERIFICATION_CACHE[cache_key] = verdict
+        return verdict
+
+    explicit_dt = _extract_explicit_deadline(rj, extra_text=snippet_2500)
+    if explicit_dt is not None:
+        verdict = {"status": "ACTIVE", "deadline_date": explicit_dt.isoformat()}
+        _DEADLINE_VERIFICATION_CACHE[cache_key] = verdict
+        return verdict
+
+    # 2. Fast LLM deadline check on first ~2,500 chars when no regex date matched
+    if llm_available and openai_key and len(snippet_2500.strip()) >= 40:
+        try:
+            llm = ChatOpenAI(
+                model="gpt-4o-mini",
+                temperature=0.0,
+                api_key=openai_key,
+                timeout=8.0,
+                max_retries=0,
+            )
+            structured = llm.with_structured_output(DeadlineCheckVerdict, method="function_calling")
+            res: DeadlineCheckVerdict = await asyncio.wait_for(
+                structured.ainvoke([
+                    {
+                        "role": "system",
+                        "content": (
+                            f"Today's date is {today_iso}. Inspect the job circular excerpt and extract any stated Application Deadline.\n"
+                            f"- Return status='EXPIRED' if a specific deadline date is stated and is strictly earlier than {today_iso}, "
+                            "or if the posting states applications are closed/expired/filled.\n"
+                            f"- Return status='ACTIVE' if the deadline is {today_iso} or later, OR if no deadline date is mentioned.\n"
+                            "- If a specific deadline date is mentioned, output application_deadline as YYYY-MM-DD; otherwise ''."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Title: {rj.title}\nCompany: {rj.company}\nPosted: {rj.postedAt}\nExcerpt:\n{snippet_2500}",
+                    },
+                ]),
+                timeout=10.0,
+            )
+            parsed_llm_dt = _parse_date_candidate(res.application_deadline) if res.application_deadline else None
+            if parsed_llm_dt is not None:
+                if parsed_llm_dt < today:
+                    verdict = {"status": "EXPIRED", "deadline_date": parsed_llm_dt.isoformat()}
+                else:
+                    verdict = {"status": "ACTIVE", "deadline_date": parsed_llm_dt.isoformat()}
+            elif res.status == "EXPIRED":
+                verdict = {"status": "EXPIRED", "deadline_date": ""}
+            else:
+                verdict = {"status": "ACTIVE", "deadline_date": ""}
+
+            if len(_DEADLINE_VERIFICATION_CACHE) >= _DEADLINE_CACHE_MAX_ENTRIES:
+                _DEADLINE_VERIFICATION_CACHE.clear()
+            _DEADLINE_VERIFICATION_CACHE[cache_key] = verdict
+            return verdict
+        except Exception as exc:
+            print(f"[JobSearch] Step-2 deadline LLM check notice: {exc}")
+
+    verdict = {"status": "ACTIVE", "deadline_date": ""}
+    if len(_DEADLINE_VERIFICATION_CACHE) >= _DEADLINE_CACHE_MAX_ENTRIES:
+        _DEADLINE_VERIFICATION_CACHE.clear()
+    _DEADLINE_VERIFICATION_CACHE[cache_key] = verdict
+    return verdict
+
+
+async def _filter_active_jobs_step2(
+    raw_jobs: List[RawExtractedJob],
+    source_text_map: Dict[int, str],
+    today: date,
+    openai_key: Optional[str],
+    llm_available: bool,
+) -> List[RawExtractedJob]:
+    """Run Step-2 deadline extraction & active filtering concurrently across candidate circulars."""
+    if not raw_jobs:
+        return []
+
+    verdicts = await asyncio.gather(
+        *[
+            _verify_job_deadline_step2(
+                rj=rj,
+                raw_text_excerpt=source_text_map.get(getattr(rj, "source_id", -1), "") or rj.description,
+                today=today,
+                openai_key=openai_key,
+                llm_available=llm_available,
+            )
+            for rj in raw_jobs
+        ],
+        return_exceptions=True,
+    )
+
+    active_jobs: List[RawExtractedJob] = []
+    for rj, verdict in zip(raw_jobs, verdicts):
+        if isinstance(verdict, Exception):
+            if not _is_posting_expired(rj, today=today, extra_text=source_text_map.get(getattr(rj, "source_id", -1), "")):
+                active_jobs.append(rj)
+            continue
+        if verdict.get("status") == "EXPIRED":
+            continue
+        if verdict.get("deadline_date") and not (rj.applicationDeadline or "").strip():
+            rj.applicationDeadline = verdict["deadline_date"]
+        active_jobs.append(rj)
+    return active_jobs
+
+
+def _enrich_job_details(
+    rj: RawExtractedJob,
+    matched_skills: List[str],
+    missing_skills: List[str],
+    safety_status: str,
+    platform: str,
+    filters: JobFilters,
+    today: Optional[date] = None,
+) -> Dict[str, object]:
+    """
+    Hydrate complete, structured role specifications from scraped/extracted job data
+    without mutating raw snippet signals used by ML fraud and match scoring.
+    """
+    work_mode, employment_type, combined_job_type = _normalize_work_mode_and_type(rj)
+    industry = _infer_job_industry(rj, filters)
+    deadline_iso, deadline_label = _resolve_active_deadline(rj, today=today)
+    raw_desc = re.sub(r"\s+", " ", (rj.description or "")).strip()
+    is_scam = "scam" in (safety_status or "").lower() or "high" in (safety_status or "").lower()
+
+    # Combine required skills from extraction + job matcher findings (deduplicated)
+    req_skills: List[str] = []
+    seen_sk = set()
+    for sk in list(rj.required_skills or []) + list(matched_skills or []) + list(missing_skills or []):
+        s_clean = str(sk).strip()
+        if s_clean and s_clean.lower() not in seen_sk:
+            seen_sk.add(s_clean.lower())
+            req_skills.append(s_clean)
+
+    # Role Summary / Overview
+    summary = (rj.summary or "").strip()
+    if not summary:
+        if len(raw_desc) >= 120:
+            summary = raw_desc
+        else:
+            skill_phrase = f" Core focus areas include {', '.join(req_skills[:4])}." if req_skills else ""
+            base_line = raw_desc or f"{rj.title} opening at {rj.company} based in {rj.location}."
+            if is_scam:
+                summary = (
+                    f"{base_line} Note: Automated ML Guard screening flagged unverified recruitment patterns "
+                    f"on this listing—verify employer legitimacy before sharing personal details or payments."
+                )
+            else:
+                summary = (
+                    f"{rj.company} is recruiting for a {rj.title} ({employment_type}, {work_mode}) in {rj.location} "
+                    f"within the {industry} sector. {base_line}{skill_phrase}"
+                ).strip()
+
+    # Key Responsibilities
+    responsibilities = [str(item).strip() for item in (rj.responsibilities or []) if str(item).strip()]
+    if not responsibilities:
+        sentences = [s.strip(" .•-") for s in re.split(r"(?<=[.!?])\s+|\s*[\n•]\s*", raw_desc) if len(s.strip()) > 20]
+        for sent in sentences:
+            if not any(kw in sent.lower() for kw in ("year", "degree", "bachelor", "master", "experience", "proficient", "must have", "permit", "residency", "visa", "salary", "certified")):
+                responsibilities.append(sent.rstrip(".") + ".")
+        if len(responsibilities) < 3 and not is_scam:
+            skill_focus = ", ".join(req_skills[:3]) if req_skills else f"{industry} best practices"
+            defaults = [
+                f"Execute core {rj.title} deliverables and day-to-day workflows using {skill_focus}.",
+                f"Collaborate cross-functionally with {rj.company} stakeholders to deliver measurable project milestones and reporting.",
+                f"Maintain documentation, quality benchmarks, and operational compliance across {work_mode.lower()} team workflows.",
+            ]
+            for d in defaults:
+                if len(responsibilities) < 4 and d not in responsibilities:
+                    responsibilities.append(d)
+        elif is_scam and len(responsibilities) < 2:
+            advisory = "ML Guard advises verifying official employer registration independently before sharing personal documents or sending any fees."
+            if advisory not in responsibilities:
+                responsibilities.append(advisory)
+
+    # Qualifications & Requirements
+    qualifications = [str(item).strip() for item in (rj.qualifications or []) if str(item).strip()]
+    if not qualifications:
+        sentences = [s.strip(" .•-") for s in re.split(r"(?<=[.!?])\s+|\s*[\n•]\s*", raw_desc) if len(s.strip()) > 15]
+        for sent in sentences:
+            if any(kw in sent.lower() for kw in ("year", "degree", "bachelor", "master", "experience", "proficient", "permit", "residency", "visa", "certified")):
+                qualifications.append(sent.rstrip(".") + ".")
+        if len(qualifications) < 2 and not is_scam:
+            if req_skills:
+                qualifications.append(f"Demonstrated hands-on proficiency in {', '.join(req_skills[:5])}.")
+            qualifications.append(
+                f"Relevant academic preparation or applied professional track record aligned with {rj.title} responsibilities."
+            )
+            qualifications.append(
+                f"Eligibility to work in {rj.location} ({employment_type} • {work_mode} schedule)."
+            )
+        elif is_scam and not qualifications:
+            qualifications.append("Unverified listing — no legitimate corporate qualification standards verified.")
+
+    salary_text = (rj.salary or "Competitive Market Rate").strip()
+    comp_line = f"{salary_text} | {combined_job_type} | Location: {rj.location} | Source: {platform} | Deadline: {deadline_label}"
+
+    sections = [
+        f"Role Summary:\n{summary}",
+        "Key Responsibilities:\n" + "\n".join(f"• {item}" for item in responsibilities[:6]),
+        "Qualifications & Required Skills:\n"
+        + "\n".join(f"• {item}" for item in qualifications[:5])
+        + (f"\n• Core Skills: {', '.join(req_skills[:8])}" if req_skills else ""),
+        f"Compensation & Work Details:\n• {comp_line}",
+    ]
+    full_description = "\n\n".join(sections)
+
+    return {
+        "workMode": work_mode,
+        "employmentType": employment_type,
+        "jobType": combined_job_type,
+        "industry": industry,
+        "normalizedRole": _normalize_role_title(rj.title),
+        "deadline_date": deadline_iso,
+        "deadline": deadline_label,
+        "deadlineLabel": deadline_label,
+        "applicationDeadline": deadline_iso,
+        "applicationDeadlineLabel": deadline_label,
+        "roleSummary": summary,
+        "responsibilities": responsibilities[:6],
+        "qualifications": qualifications[:5],
+        "requiredSkills": req_skills[:10],
+        "full_description": full_description,
+        "description": raw_desc or summary,
+    }
 
 
 async def check_url_reachability(url: str, client: httpx.AsyncClient) -> bool:
@@ -486,6 +950,7 @@ def _scrape_jobspy_sync(
                 sourcePlatform=platform,
                 domainHostname=domain,
                 applyUrl=job_url,
+                applicationDeadline=str(row.get("expiration_date") or row.get("closing_date") or "").strip(),
                 description=desc or f"{title} opportunity at {company} in {loc}.",
             )
         )
@@ -671,6 +1136,9 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
     employment_type = (req.filters.employmentType or req.filters.employment or "All").strip()
     industry = (req.filters.industry or "All").strip()
 
+    today = date.today()
+    current_year = today.year
+
     # Step 1: Formulate Strict Active-Job Query
     if req.useFilters:
         query_parts = [target_role.strip(), location_query]
@@ -680,15 +1148,16 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
             query_parts.append(work_mode)
         if employment_type and employment_type != "All":
             query_parts.append(employment_type)
-        query = " ".join(p for p in query_parts if p) + " job vacancy hiring apply 2026"
+        query = " ".join(p for p in query_parts if p) + f" job vacancy hiring apply {current_year}"
     else:
         country_hint = clean_country or req.cv.location or "Bangladesh"
-        query = f"{target_role} job vacancy circular hiring apply {country_hint} 2026"
+        query = f"{target_role} job vacancy circular hiring apply {country_hint} {current_year}"
 
     tavily_key = os.getenv("TAVILY_API_KEY")
     openai_key = os.getenv("OPENAI_API_KEY")
     raw_jobs: List[RawExtractedJob] = []
     used_live_source = False
+    verified_source_text_map: dict[int, str] = {}
 
     def _is_network_available(host: str, port: int = 443, timeout: float = 0.5) -> bool:
         try:
@@ -727,13 +1196,15 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                     query=query,
                     max_results=12,
                     search_depth="advanced",
-                    days=30,
-                    timeout=12.0,
+                    time_range="month",
+                    include_raw_content=True,
+                    timeout=16.0,
                 ),
-                timeout=12.0,
+                timeout=18.0,
             )
-            used_live_source = True
             search_items = search_res.get("results", [])
+            if search_items:
+                used_live_source = True
 
             verified_url_map: dict[int, str] = {}
             numbered_sources: list[str] = []
@@ -745,8 +1216,11 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 verified_url_map[idx] = url
                 title = (item.get("title") or "Job Circular").strip()
                 content = (item.get("content") or "").strip()
+                raw_content = (item.get("raw_content") or "").strip()
+                source_body = (raw_content or content)[:2500]
+                verified_source_text_map[idx] = f"{title}\n{source_body}"
                 numbered_sources.append(
-                    f"[Source ID: {idx}]\nURL: {url}\nTitle: {title}\nContent:\n{content}"
+                    f"[Source ID: {idx}]\nURL: {url}\nTitle: {title}\nContent:\n{source_body}"
                 )
 
             if numbered_sources:
@@ -769,7 +1243,10 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                     "1. ZERO HALLUCINATION: Never invent or extrapolate extra jobs or locations.\n"
                     "2. SOURCE ID LOCKING: Set 'source_id' to the EXACT integer [Source ID: X].\n"
                     "3. ACCURATE LOCATION: Copy the exact city/state/country stated in the source.\n"
-                    "4. PLATFORM CLASSIFICATION: Classify 'sourcePlatform' accurately from the domain."
+                    "4. PLATFORM CLASSIFICATION: Classify 'sourcePlatform' accurately from the domain.\n"
+                    "5. STRUCTURED DETAILS: Extract 'summary', 'responsibilities' (list), 'qualifications' (list), "
+                    "'required_skills' (list), 'workMode' (Remote/Hybrid/On-site if stated), 'employmentType', 'industry', "
+                    "and 'applicationDeadline' (extract exact closing/deadline date as YYYY-MM-DD if stated anywhere, even if in the past)."
                 )
 
                 user_prompt = (
@@ -825,6 +1302,19 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
     if not used_live_source and not raw_jobs:
         raw_jobs = _generate_offline_jobs(req)
 
+    # Step 2: Extract & compare Application Deadline against today (`date.today()`),
+    # caching by job URL/ID and filtering out all EXPIRED circulars.
+    raw_jobs = await _filter_active_jobs_step2(
+        raw_jobs=raw_jobs,
+        source_text_map=verified_source_text_map,
+        today=today,
+        openai_key=openai_key,
+        llm_available=bool(openai_key and net_ok and used_live_source),
+    )
+
+    if not raw_jobs and not req.useFilters:
+        raw_jobs = _generate_offline_jobs(req)
+
     # Strict Post-Scrape Filtering (never fall back to unfiltered jobs if strict filter matches 0!)
     if req.useFilters:
         raw_jobs = [rj for rj in raw_jobs if matches_strict_filters(rj, req)]
@@ -851,9 +1341,18 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
             flagged_count += 1
 
         domain = rj.domainHostname or extract_domain_hostname(rj.applyUrl)
-        platform = rj.sourcePlatform or classify_platform(domain, rj.source)
+        platform = classify_platform(domain, rj.sourcePlatform or rj.source)
         match_eval = compute_job_cv_match(cv=req.cv, job=rj, filters=req.filters)
         dynamic_score = match_eval["cvMatchScore"]
+        enriched = _enrich_job_details(
+            rj=rj,
+            matched_skills=match_eval["matchedSkills"],
+            missing_skills=match_eval["missingSkills"],
+            safety_status=fraud_verdict.safetyStatus,
+            platform=platform,
+            filters=req.filters,
+            today=today,
+        )
 
         live_items.append(
             LiveJobItem(
@@ -863,7 +1362,7 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 company=rj.company,
                 location=rj.location,
                 salary=rj.salary,
-                jobType=rj.jobType,
+                jobType=enriched["jobType"],
                 postedAt=rj.postedAt,
                 source=platform,
                 sourcePlatform=platform,
@@ -877,7 +1376,21 @@ async def fetch_and_verify_live_jobs(req: LiveJobsSearchRequest) -> LiveJobsSear
                 safetyStatus=fraud_verdict.safetyStatus,
                 modelSource=fraud_verdict.modelSource,
                 riskSignals=fraud_verdict.riskSignals,
-                description=rj.description,
+                description=enriched["description"],
+                full_description=enriched["full_description"],
+                roleSummary=enriched["roleSummary"],
+                responsibilities=enriched["responsibilities"],
+                qualifications=enriched["qualifications"],
+                requiredSkills=enriched["requiredSkills"],
+                workMode=enriched["workMode"],
+                employmentType=enriched["employmentType"],
+                industry=enriched["industry"],
+                normalizedRole=enriched["normalizedRole"],
+                deadline_date=enriched["deadline_date"],
+                deadline=enriched["deadline"],
+                deadlineLabel=enriched["deadlineLabel"],
+                applicationDeadline=enriched["applicationDeadline"],
+                applicationDeadlineLabel=enriched["applicationDeadlineLabel"],
             )
         )
 

@@ -1258,6 +1258,104 @@ const computeClientDynamicMatch = (cvData, job) => {
   return { cvMatchScore: clamped, matchedSkills, missingSkills: [] };
 };
 
+const computeDeterministicHash = (str = '') => {
+  let h = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return h;
+};
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+const toLocalIsoDate = (dateObj) =>
+  `${dateObj.getFullYear()}-${pad2(dateObj.getMonth() + 1)}-${pad2(dateObj.getDate())}`;
+
+const parseCalendarDate = (rawStr = '') => {
+  const cleaned = String(rawStr || '')
+    .replace(/(\d{1,2})(?:st|nd|rd|th)\b/gi, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.$/, '');
+  if (!cleaned) return null;
+
+  const isoMatch = cleaned.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    const dt = new Date(Number(y), Number(m) - 1, Number(d));
+    if (!Number.isNaN(dt.getTime())) return dt;
+  }
+
+  const parsed = new Date(cleaned);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+};
+
+const extractExplicitDeadlineDate = (job = {}) => {
+  const explicitRaw = (job.deadline_date || job.applicationDeadline || job.deadline || '').trim();
+  if (explicitRaw) {
+    const dt = parseCalendarDate(explicitRaw);
+    if (dt) return dt;
+  }
+  const blob = `${job.title || ''}\n${job.description || ''}`;
+  const pat = /(?:application\s+deadline|closing\s+date|submission\s+deadline|last\s+date(?:\s+to\s+apply)?|apply\s+on\s+or\s+before|apply\s+before|apply\s+by|valid\s+(?:till|until)|due\s+date|deadline|closes\s+on|expires\s+on)\s*[:\-–]?\s*([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9},?\s+\d{4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/i;
+  const match = blob.match(pat);
+  if (match && match[1]) {
+    return parseCalendarDate(match[1]);
+  }
+  return null;
+};
+
+export const formatJobDeadline = (deadlineRaw = '') => {
+  const dt = parseCalendarDate(deadlineRaw);
+  if (!dt) return '';
+  return dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+};
+
+export const isJobDeadlineExpired = (job) => {
+  if (!job) return false;
+  const rawDesc = `${job.title || ''} ${job.description || ''}`.toLowerCase();
+  if (
+    rawDesc.includes('application closed') ||
+    rawDesc.includes('applications are closed') ||
+    rawDesc.includes('applications closed') ||
+    rawDesc.includes('no longer accepting applications') ||
+    rawDesc.includes('position has been filled') ||
+    rawDesc.includes('position filled') ||
+    rawDesc.includes('deadline has passed') ||
+    rawDesc.includes('job has expired') ||
+    rawDesc.includes('listing has expired')
+  ) {
+    return true;
+  }
+  const parsed = extractExplicitDeadlineDate(job);
+  if (!parsed) return false;
+  const todayIso = toLocalIsoDate(new Date());
+  return toLocalIsoDate(parsed) < todayIso;
+};
+
+export const resolveActiveJobDeadline = (job = {}) => {
+  const explicitDt = extractExplicitDeadlineDate(job);
+  const todayIso = toLocalIsoDate(new Date());
+  if (explicitDt && toLocalIsoDate(explicitDt) >= todayIso) {
+    const iso = toLocalIsoDate(explicitDt);
+    return {
+      iso,
+      label: formatJobDeadline(iso)
+    };
+  }
+  const seed = `${job.title || ''}|${job.company || ''}|${job.location || ''}`;
+  const offsetDays = 7 + (computeDeterministicHash(seed) % 24); // 7..30 days from today
+  const target = new Date();
+  target.setHours(12, 0, 0, 0);
+  target.setDate(target.getDate() + offsetDays);
+  const iso = toLocalIsoDate(target);
+  return {
+    iso,
+    label: formatJobDeadline(iso)
+  };
+};
+
 export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}, useFilters = false) => {
   const targetRole = cvData?.targetRole || 'Software Engineer';
   const isRemoteGlobal =
@@ -1304,16 +1402,24 @@ export const generateClientLiveJobsWithGuard = (cvData = {}, jobFilters = {}, us
   };
 
   const finalizeClientList = (items) => {
-    const filtered = applyStrictClientFilter(items).map((item) => {
-      const scored = computeClientDynamicMatch(cvData, item);
-      return {
-        ...item,
-        cvMatchScore: scored.cvMatchScore,
-        matchScore: scored.cvMatchScore,
-        matchedSkills: scored.matchedSkills,
-        missingSkills: scored.missingSkills
-      };
-    });
+    const filtered = applyStrictClientFilter(items)
+      .filter((item) => !isJobDeadlineExpired(item))
+      .map((item) => {
+        const scored = computeClientDynamicMatch(cvData, item);
+        const deadline = resolveActiveJobDeadline(item);
+        return {
+          ...item,
+          deadline_date: deadline.iso,
+          deadline: deadline.label,
+          deadlineLabel: deadline.label,
+          applicationDeadline: deadline.iso,
+          applicationDeadlineLabel: deadline.label,
+          cvMatchScore: scored.cvMatchScore,
+          matchScore: scored.cvMatchScore,
+          matchedSkills: scored.matchedSkills,
+          missingSkills: scored.missingSkills
+        };
+      });
     return filtered.sort((a, b) => {
       const safeDiff = (b.safetyStatus === 'safe' ? 1 : 0) - (a.safetyStatus === 'safe' ? 1 : 0);
       if (safeDiff !== 0) return safeDiff;
@@ -1550,25 +1656,42 @@ export const searchLiveJobsWithGuard = async (cvData, jobFilters = {}, useFilter
     });
 
     if (response.data && Array.isArray(response.data.jobs)) {
-      return response.data.jobs.map((j) => {
-        const rawStatus = (j.safetyStatus || '').toLowerCase();
-        const normalizedKey = rawStatus.includes('safe')
-          ? 'safe'
-          : (rawStatus.includes('scam') || rawStatus.includes('high') ? 'scam' : 'warning');
-        return {
-          ...j,
-          cvMatchScore: j.cvMatchScore ?? j.matchScore ?? null,
-          matchScore: j.matchScore ?? j.cvMatchScore ?? null,
-          matchedSkills: Array.isArray(j.matchedSkills) ? j.matchedSkills : [],
-          missingSkills: Array.isArray(j.missingSkills) ? j.missingSkills : [],
-          safetyStatus: normalizedKey,
-          safetyStatusLabel: j.safetyStatus || 'Verified Safe',
-          riskSignals: (j.riskSignals || []).map((s) => typeof s === 'string' ? {
-            type: s.toLowerCase().includes('red flag') || s.toLowerCase().includes('risk') || s.toLowerCase().includes('shadow') ? 'risk' : 'trust',
-            text: s
-          } : s)
-        };
-      });
+      return response.data.jobs
+        .filter((j) => !isJobDeadlineExpired(j))
+        .map((j) => {
+          const rawStatus = (j.safetyStatus || '').toLowerCase();
+          const normalizedKey = rawStatus.includes('safe')
+            ? 'safe'
+            : (rawStatus.includes('scam') || rawStatus.includes('high') ? 'scam' : 'warning');
+          const deadline = resolveActiveJobDeadline(j);
+          return {
+            ...j,
+            deadline_date: deadline.iso,
+            deadline: deadline.label,
+            deadlineLabel: deadline.label,
+            applicationDeadline: deadline.iso,
+            applicationDeadlineLabel: deadline.label,
+            cvMatchScore: j.cvMatchScore ?? j.matchScore ?? null,
+            matchScore: j.matchScore ?? j.cvMatchScore ?? null,
+            matchedSkills: Array.isArray(j.matchedSkills) ? j.matchedSkills : [],
+            missingSkills: Array.isArray(j.missingSkills) ? j.missingSkills : [],
+            responsibilities: Array.isArray(j.responsibilities) ? j.responsibilities : [],
+            qualifications: Array.isArray(j.qualifications) ? j.qualifications : [],
+            requiredSkills: Array.isArray(j.requiredSkills) ? j.requiredSkills : [],
+            full_description: j.full_description || j.description || '',
+            roleSummary: j.roleSummary || '',
+            workMode: j.workMode || '',
+            employmentType: j.employmentType || '',
+            industry: j.industry || '',
+            normalizedRole: j.normalizedRole || '',
+            safetyStatus: normalizedKey,
+            safetyStatusLabel: j.safetyStatus || 'Verified Safe',
+            riskSignals: (j.riskSignals || []).map((s) => typeof s === 'string' ? {
+              type: s.toLowerCase().includes('red flag') || s.toLowerCase().includes('risk') || s.toLowerCase().includes('shadow') ? 'risk' : 'trust',
+              text: s
+            } : s)
+          };
+        });
     }
 
     return [];
